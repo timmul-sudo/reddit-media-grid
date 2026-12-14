@@ -1,7 +1,10 @@
 // ==UserScript==
 // @name         Reddit Swipe Viewer
 // @namespace    reddit-swipe-viewer
-// @version      2.0.0
+// @version      2.0.1
+// @homepageURL  https://github.com/timmul-sudo/reddit-media-grid
+// @updateURL    https://timmul-sudo.github.io/reddit-media-grid/reddit-swipe-viewer.user.js
+// @downloadURL  https://timmul-sudo.github.io/reddit-media-grid/reddit-swipe-viewer.user.js
 // @description  Swipe through images, galleries and videos from any subreddit, on reddit.com or on your own viewer page. Sort, autoplay, 4-up, full screen, rotation and downloads.
 // @match        https://*.reddit.com/*
 // @match        https://*.github.io/*
