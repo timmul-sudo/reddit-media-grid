@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Reddit Swipe Viewer
 // @namespace    reddit-swipe-viewer
-// @version      2.0.1
+// @version      2.0.2
 // @homepageURL  https://github.com/timmul-sudo/reddit-media-grid
 // @updateURL    https://timmul-sudo.github.io/reddit-media-grid/reddit-swipe-viewer.user.js
 // @downloadURL  https://timmul-sudo.github.io/reddit-media-grid/reddit-swipe-viewer.user.js
@@ -361,9 +361,9 @@
   .status button.alt{background:#ffffff22}
   .toast{position:absolute;left:50%;top:76px;transform:translateX(-50%);background:#000d;padding:9px 16px;border-radius:999px;opacity:0;transition:opacity .25s;pointer-events:none;z-index:6;font-size:13px;max-width:90%;text-align:center}
   .toast.show{opacity:1}
-  .tline{position:absolute;left:0;right:0;top:0;height:3px;background:#ffffff22;display:none;z-index:4}
+  .tline{position:absolute;left:0;right:0;top:0;height:2px;background:transparent;display:none;z-index:4}
   .tline.show{display:block}
-  .tline div{height:100%;width:0;background:#ff4500}
+  .tline div{height:100%;width:0;background:rgba(255,255,255,.22)}
   .note{position:absolute;left:50%;bottom:140px;transform:translateX(-50%);width:max-content;max-width:92%;background:#000e;border-radius:16px;padding:10px 12px;display:none;align-items:center;gap:10px;flex-wrap:wrap;justify-content:center;z-index:6;font-size:13px;text-align:center}
   .note.show{display:flex}
   .note button{color:#fff;background:#ff4500;border:0;padding:8px 12px;border-radius:999px;font:600 13px system-ui,sans-serif}
@@ -397,20 +397,20 @@
   .root.multi .grid{display:grid}
   .root.multi .scroller,.root.multi .info,.root.multi .tline{display:none}
   .tile{position:relative;overflow:hidden;background:#000}
-  .tile::after{content:"";position:absolute;inset:0;box-shadow:inset 0 0 70px 16px rgba(255,255,255,.24),inset 0 0 18px 2px rgba(255,255,255,.32),inset 0 0 0 2px rgba(255,255,255,.55);pointer-events:none;z-index:2;opacity:0;transition:opacity .4s ease}
+  .tile::after{content:"";position:absolute;inset:0;box-shadow:inset 0 0 36px 4px rgba(255,255,255,.07),inset 0 0 0 1px rgba(255,255,255,.18);pointer-events:none;z-index:2;opacity:0;transition:opacity .4s ease}
   .tile.sel::after{opacity:1}
   .tile .cap{position:absolute;left:0;right:0;bottom:0;padding:20px 10px 8px;font-size:12px;line-height:1.3;background:linear-gradient(#0000,#000c);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none;z-index:1}
-  .tile .tl{position:absolute;left:0;top:0;height:3px;width:0;background:#ff4500;z-index:1}
+  .tile .tl{position:absolute;left:0;top:0;height:2px;width:0;background:rgba(255,255,255,.22);z-index:1}
   .tile .snd{position:absolute;left:8px;bottom:36px;width:30px;height:30px;border-radius:50%;background:#000a;color:#fff;display:none;place-items:center;z-index:3;pointer-events:none}
   .tile .snd svg{width:17px;height:17px}
-  .tile .snd.has{display:grid}
+  .tile .snd.has{display:none}
   .tile.sel .snd.has.live{background:#ff4500}
   .root.tv .tile .snd{width:44px;height:44px;left:14px;bottom:64px}
   .root.tv .tile .snd svg{width:26px;height:26px}
   .tile .ph{font-size:13px}
   .tile iframe.tframe{position:absolute;left:0;top:26px;width:100%;height:calc(100% - 70px);border:0;background:#000}
   .root.tv .tile .cap{font-size:18px;padding:30px 16px 12px}
-  .root.tv .tile .tl{height:5px}
+  .root.tv .tile .tl{height:3px}
   /* ---- TV mode ---- */
   .root.tv{font-size:20px}
   .root.tv .rail,.root.tv .top .btn{display:none}
