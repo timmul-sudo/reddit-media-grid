@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<!-- Tells the Reddit Swipe Viewer userscript that this is its page -->
+<meta name="rsv-host" content="1">
+<!-- Don't tell video sites which page is asking (some refuse otherwise) -->
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#000000">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon.png">
+<link rel="apple-touch-icon" href="icon.png">
+<title>Swipe Viewer</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; color: #bbb; font: 16px/1.5 system-ui, sans-serif; }
+  #msg { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center; padding: 32px; box-sizing: border-box; }
+  #msg b { color: #fff; }
+</style>
+</head>
+<body>
+<div id="msg">
+  <div>
+    <b>Swipe Viewer</b><br><br>
+    This page needs the <b>Reddit Swipe Viewer</b> userscript.<br>
+    If you've installed it in Tampermonkey, check it's switched on, then reload this page.
+  </div>
+</div>
+</body>
+</html>
