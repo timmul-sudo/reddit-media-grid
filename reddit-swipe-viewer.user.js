@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Reddit Swipe Viewer
 // @namespace    reddit-swipe-viewer
-// @version      2.0.2
+// @version      2.1.0
 // @homepageURL  https://github.com/timmul-sudo/reddit-media-grid
 // @updateURL    https://timmul-sudo.github.io/reddit-media-grid/reddit-swipe-viewer.user.js
 // @downloadURL  https://timmul-sudo.github.io/reddit-media-grid/reddit-swipe-viewer.user.js
@@ -147,7 +147,9 @@
     media = media || mediaFromPost(p);
     if (!media || !media.length) return null;
     const link = p0.permalink || '';
+    const pimg = p.preview && p.preview.images && p.preview.images[0] && p.preview.images[0].source;
     return {
+      pw: pimg && pimg.width, ph: pimg && pimg.height,
       id: p0.id, title: p0.title || '', sub: p0.subreddit || '', author: p0.author || '',
       score: p0.score || 0, comments: p0.num_comments || 0, created: p0.created_utc || 0, nsfw: !!p0.over_18,
       permalink: /^https?:/.test(link) ? link : 'https://www.reddit.com' + link,
@@ -165,6 +167,7 @@
       dash: (rv && rv.dash_url) || `https://v.redd.it/${id}/DASHPlaylist.mpd`,
       hasAudio: !rv || rv.has_audio !== false,
       loop: !!(rv && rv.is_gif),
+      w: rv && rv.width, h: rv && rv.height,
     };
   }
 
@@ -205,13 +208,13 @@
       if (m.e === 'RedditVideo') { out.push(vreddit(m.id || g.media_id)); continue; }
       if (!m.s) continue;
       if (m.e === 'AnimatedImage') {
-        if (m.s.mp4) out.push({ type: 'video', src: m.s.mp4, loop: true });
+        if (m.s.mp4) out.push({ type: 'video', src: m.s.mp4, loop: true, w: m.s.x, h: m.s.y });
         else if (m.s.gif) out.push({ type: 'image', src: m.s.gif });
         continue;
       }
       const ext = ((m.m || 'image/jpg').split('/')[1] || 'jpg').replace('jpeg', 'jpg');
       const prev = (m.p || []).filter(x => x.x <= 1080).pop();
-      out.push({ type: 'image', src: (prev && prev.u) || m.s.u, full: `https://i.redd.it/${g.media_id}.${ext}` });
+      out.push({ type: 'image', src: (prev && prev.u) || m.s.u, full: `https://i.redd.it/${g.media_id}.${ext}`, w: m.s.x, h: m.s.y });
     }
     return out;
   }
@@ -393,10 +396,11 @@
   .actions .go{background:#ff4500;color:#fff}
   .actions .cancel{background:#333;color:#ddd;flex:0 0 34%}
   /* ---- 4-up mode ---- */
-  .grid{position:absolute;inset:0;display:none;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr;gap:2px;background:#222;touch-action:none}
-  .root.multi .grid{display:grid}
+  .grid{position:absolute;inset:0;display:none;background:#000;touch-action:none;overflow:hidden}
+  .root.multi .grid{display:block}
   .root.multi .scroller,.root.multi .info,.root.multi .tline{display:none}
-  .tile{position:relative;overflow:hidden;background:#000}
+  .tile{position:absolute;overflow:hidden;background:#000}
+  .tile .tl.bottom{top:auto;bottom:0}
   .tile::after{content:"";position:absolute;inset:0;box-shadow:inset 0 0 36px 4px rgba(255,255,255,.07),inset 0 0 0 1px rgba(255,255,255,.18);pointer-events:none;z-index:2;opacity:0;transition:opacity .4s ease}
   .tile.sel::after{opacity:1}
   .tile .cap{position:absolute;left:0;right:0;bottom:0;padding:20px 10px 8px;font-size:12px;line-height:1.3;background:linear-gradient(#0000,#000c);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none;z-index:1}
@@ -665,7 +669,7 @@
     scroller.scrollTop = 0;
     updateFeedLabel(); updateInfo();
     loadMore();
-    if (st.multi) { multi.next = 0; multi.tiles.forEach((t, k) => setTimeout(() => fillTile(t), k * 150)); }
+    if (st.multi) { multi.next = 0; multi.queue = []; newScene(); }
   }
 
   function passes(it) {
@@ -862,7 +866,7 @@
       const p = rgApi('gifs/' + id).then(j => {
         const g = j.gif || {}, u = g.urls || {};
         if (!u.hd && !u.sd) throw new Error('no video');
-        return { url: u.hd || u.sd, hasAudio: g.hasAudio !== false };
+        return { url: u.hd || u.sd, hasAudio: g.hasAudio !== false, w: g.width, h: g.height };
       });
       rgCache.set(id, p);
       p.catch(() => rgCache.delete(id));
@@ -1416,7 +1420,7 @@
   function onResize() {
     if (!st.open) return;
     sizeVars();
-    if (st.multi) sizeTiles();
+    if (st.multi) sizeTiles(true);
     rotateAll();
     requestAnimationFrame(() => { if (st.active >= 0 && !st.multi) scroller.scrollTop = st.active * scroller.clientHeight; });
   }
@@ -1974,11 +1978,14 @@
   }
 
   /* ------------------------------------------------------------------ *
-   * 4-up mode: four tiles, each moving on by itself.
-   * Pictures stay for S.slideSecs; videos play to the end and loop until
-   * they've played for at least S.slideSecs; galleries step through.
+   * 4-up mode: rounds of four posts, laid out to fill the screen.
+   * Each round picks the screen split that best fits the four posts'
+   * shapes (wide posts get wide spaces, tall ones tall spaces, no gaps).
+   * Videos always play to the end (short ones loop up to S.slideSecs).
+   * Tiles without a running video show pictures that best fit their space
+   * until the round's last video ends; then the next round is laid out.
    * ------------------------------------------------------------------ */
-  const multi = { tiles: [], sel: 0, next: 0 };
+  const multi = { tiles: [], sel: 0, next: 0, queue: [], scene: 0, layout: null };
 
   function enterMulti() {
     if (st.multi || !st.items.length) { if (!st.items.length) toast('Load a feed first'); return; }
@@ -1989,29 +1996,18 @@
     st.multi = true;
     root.classList.add('multi');
     multi.next = Math.max(0, st.active);
+    multi.queue = [];
     multi.sel = 0;
+    multi.tiles = [];
     ui.grid.textContent = '';
-    multi.tiles = [0, 1, 2, 3].map(i => {
-      const t = { i, el: el('div', 'tile'), gen: 0, timer: null };
-      t.el.dataset.t = i;
-      t.tl = el('div', 'tl');
-      t.cap = el('div', 'cap ui');
-      t.snd = el('div', 'snd');
-      setHTML(t.snd, svg('sound'));
-      t.el.append(t.tl, t.cap, t.snd);
-      ui.grid.appendChild(t.el);
-      return t;
-    });
-    sizeTiles();
-    multi.waitSound = !!S.soundFollow; // first tile to play something with sound gets it
-    selectTile(0);
-    multi.tiles.forEach((t, k) => setTimeout(() => fillTile(t), k * 200));
     root.querySelectorAll('[data-a="grid"]').forEach(b => b.classList.add('on'));
     toast(root.classList.contains('tv') ? 'Arrows pick a tile \u00b7 OK skips it' : 'Tap a tile to hear it \u00b7 swipe sideways to skip');
+    newScene();
   }
 
   function exitMulti(quiet) {
     if (!st.multi) return;
+    multi.scene++; // cancels anything still being prepared
     const t = multi.tiles[multi.sel];
     const idx = Math.max(0, t && t.item ? st.items.indexOf(t.item) : st.active);
     multi.tiles.forEach(clearTile);
@@ -2028,11 +2024,225 @@
     });
   }
 
-  function sizeTiles() {
-    multi.tiles.forEach(t => {
-      t.el.style.setProperty('--cw', t.el.clientWidth + 'px');
-      t.el.style.setProperty('--ch', t.el.clientHeight + 'px');
+  function makeTile(i) {
+    const t = { i, el: el('div', 'tile'), gen: 0, timer: null };
+    t.el.dataset.t = i;
+    t.tl = el('div', 'tl');
+    t.cap = el('div', 'cap ui');
+    t.snd = el('div', 'snd');
+    setHTML(t.snd, svg('sound'));
+    t.el.append(t.tl, t.cap, t.snd);
+    ui.grid.appendChild(t.el);
+    return t;
+  }
+
+  /* ---- layout: try every way of splitting the screen into the tiles ---- */
+  // shape of a group: side by side ('h') adds widths, stacked ('v') adds heights
+  const treeAspect = (n, a) => (n.leaf !== undefined ? a[n.leaf]
+    : n.o === 'h' ? treeAspect(n.L, a) + treeAspect(n.R, a)
+    : 1 / (1 / treeAspect(n.L, a) + 1 / treeAspect(n.R, a)));
+  function treesOver(ids) {
+    if (ids.length === 1) return [{ leaf: ids[0] }];
+    const out = [];
+    for (let k = 1; k < ids.length; k++) {
+      for (const L of treesOver(ids.slice(0, k))) for (const R of treesOver(ids.slice(k))) {
+        out.push({ o: 'h', L, R });
+        out.push({ o: 'v', L, R });
+      }
+    }
+    return out;
+  }
+  function permutations(arr) {
+    if (arr.length <= 1) return [arr];
+    const out = [];
+    arr.forEach((x, i) => permutations(arr.slice(0, i).concat(arr.slice(i + 1))).forEach(p => out.push([x, ...p])));
+    return out;
+  }
+  function placeTree(n, a, x, y, w, h, out) {
+    if (n.leaf !== undefined) { out.push({ slot: n.leaf, x, y, w, h }); return; }
+    const aL = treeAspect(n.L, a), aR = treeAspect(n.R, a);
+    if (n.o === 'h') { const wL = w * aL / (aL + aR); placeTree(n.L, a, x, y, wL, h, out); placeTree(n.R, a, x + wL, y, w - wL, h, out); }
+    else { const hL = h * (1 / aL) / (1 / aL + 1 / aR); placeTree(n.L, a, x, y, w, hL, out); placeTree(n.R, a, x, y + hL, w, h - hL, out); }
+  }
+  function bestLayout(aspects, isVideo, W, H) {
+    const A = W / H;
+    let best = null;
+    for (const perm of permutations(aspects.map((_, i) => i))) {
+      for (const tree of treesOver(perm)) {
+        const fitErr = Math.abs(Math.log(treeAspect(tree, aspects) / A)); // 0 = fills the screen exactly
+        const r = [];
+        placeTree(tree, aspects, 0, 0, 1, 1, r);
+        const minArea = Math.min(...r.map(q => q.w * q.h));
+        const videoArea = r.reduce((sum, q) => sum + (isVideo[q.slot] ? q.w * q.h : 0), 0);
+        const score = fitErr + Math.max(0, 0.07 - minArea) * 8 - videoArea * 0.15;
+        if (!best || score < best.score) best = { score, tree, stretch: A / treeAspect(tree, aspects) };
+      }
+    }
+    return best;
+  }
+  // position the tiles (also after rotating the phone)
+  function sizeTiles(relayout) {
+    if (!multi.tiles.length) return;
+    const W = ui.grid.clientWidth, H = ui.grid.clientHeight;
+    const aspects = multi.tiles.map(t => t.slotAspect || 1);
+    if (relayout || !multi.layout) multi.layout = bestLayout(aspects, multi.tiles.map(t => t.slotVideo), W, H);
+    const rects = [];
+    placeTree(multi.layout.tree, aspects, 0, 0, W, H, rects);
+    rects.forEach(({ slot, x, y, w, h }) => {
+      const t = multi.tiles[slot];
+      // whole pixels with no gaps between neighbours
+      const L = Math.round(x), T = Math.round(y), R = Math.round(x + w), B = Math.round(y + h);
+      Object.assign(t.el.style, { left: L + 'px', top: T + 'px', width: (R - L) + 'px', height: (B - T) + 'px' });
+      t.el.style.setProperty('--cw', (R - L) + 'px');
+      t.el.style.setProperty('--ch', (B - T) + 'px');
+      t.rect = { w: R - L, h: B - T };
+      t.tl.classList.toggle('bottom', y + h / 2 > H / 2 + 1); // lower tiles: progress line at the bottom
+      fitTile(t);
     });
+  }
+  // fill the tile (slight cropping) unless the picture's shape is far off; then show it whole
+  function fitTile(t) {
+    const e = t.media;
+    if (!e || !t.rect || e.tagName === 'IFRAME') return;
+    const mediaA = (t.entry && t.entry.a) || 1, rectA = t.rect.w / t.rect.h;
+    // pictures may be cropped more than videos to fill their space
+    const limit = t.kind === 'image' ? 1.7 : 1.35;
+    e.style.objectFit = S.fit === 'cover' || Math.abs(Math.log(rectA / mediaA)) < Math.log(limit) ? 'cover' : 'contain';
+    applyRot(e);
+  }
+
+  /* ---- what's coming up: one entry per picture or video ---- */
+  const knownAspect = (m, it) => (m.w && m.h ? m.w / m.h : it.pw && it.ph && !(it.media.length > 1) ? it.pw / it.ph : null);
+  function refillQueue(limit) {
+    while (multi.queue.length < limit && multi.next < st.items.length) {
+      const it = st.items[multi.next++];
+      it.media.forEach(m => { if (m.type === 'image' || m.type === 'video') multi.queue.push({ it, m, kind: m.type, a: knownAspect(m, it) }); });
+    }
+  }
+  async function takeEntries(n, pred, sc, limit) {
+    const got = [];
+    for (let guard = 0; guard < 25 && got.length < n; guard++) {
+      refillQueue(limit || 24);
+      for (let i = 0; i < multi.queue.length && got.length < n;) {
+        if (pred(multi.queue[i])) got.push(multi.queue.splice(i, 1)[0]); else i++;
+      }
+      if (got.length >= n || sc !== multi.scene || !st.multi) break;
+      if (multi.next < st.items.length) continue;
+      if (!st.done) { await moreItems(); continue; }
+      // feed finished: start again from the top
+      const playable = st.items.filter(it => it.media.some(m => m.type === 'image' || m.type === 'video')).length;
+      if (playable > 4) { multi.next = 0; toast('End of feed \u00b7 starting again'); continue; }
+      break;
+    }
+    return got;
+  }
+  // find out a post's shape if the feed didn't say (wait at most ~3.5s)
+  function ensureAspect(e) {
+    if (e.a) return Promise.resolve();
+    return new Promise(res => {
+      let fin = false;
+      const done = a => { if (fin) return; fin = true; e.a = a && isFinite(a) && a > 0 ? a : 1; res(); };
+      setTimeout(() => done(1), 3500);
+      const m = e.m;
+      if (e.kind === 'image') {
+        const im = new Image();
+        im.referrerPolicy = 'no-referrer';
+        im.onload = () => done(im.naturalWidth / im.naturalHeight);
+        im.onerror = () => done(1);
+        im.src = m.src;
+      } else if (m.rg) {
+        redgifsInfo(m.rg).then(i => done(i.w && i.h ? i.w / i.h : 1), () => done(1));
+      } else if (m.src) {
+        const v = document.createElement('video');
+        v.muted = true; v.preload = 'metadata';
+        v.onloadedmetadata = () => { done(v.videoWidth / v.videoHeight); v.removeAttribute('src'); try { v.load(); } catch (er) { /* ignore */ } };
+        v.onerror = () => done(1);
+        v.src = m.src;
+      } else done(1);
+    });
+  }
+  // the upcoming picture that best fits a space (among the next few)
+  // goodOnly: return nothing rather than a picture that would need black bars
+  async function pickFiller(rectA, sc, goodOnly) {
+    refillQueue(40);
+    const cands = multi.queue.filter(x => x.kind === 'image').slice(0, 10);
+    if (!cands.length) return goodOnly ? null : (await takeEntries(1, x => x.kind === 'image', sc, 40))[0] || null;
+    const miss = x => Math.abs(Math.log((x.a || 1) / rectA));
+    cands.sort((p, q) => miss(p) - miss(q));
+    if (goodOnly && miss(cands[0]) > Math.log(1.7)) return null;
+    multi.queue.splice(multi.queue.indexOf(cands[0]), 1);
+    return cands[0];
+  }
+
+  /* ---- rounds ---- */
+  async function newScene() {
+    const sc = ++multi.scene;
+    multi.tiles.forEach(clearTile);
+    multi.tiles = [];
+    multi.layout = null;
+    ui.grid.textContent = '';
+    tilePhGrid('Loading\u2026');
+    const entries = await takeEntries(4, () => true, sc);
+    if (sc !== multi.scene || !st.multi) return;
+    if (!entries.length) { tilePhGrid('End of feed'); return; }
+    await Promise.all(entries.map(ensureAspect));
+    if (sc !== multi.scene || !st.multi) return;
+    ui.grid.textContent = '';
+    multi.tiles = entries.map((e, i) => {
+      const t = makeTile(i);
+      t.slotAspect = e.a;
+      t.slotVideo = e.kind === 'video';
+      t.entry = e;
+      return t;
+    });
+    sizeTiles(true);
+    // start with the biggest tile selected; the first video with sound takes the sound
+    const big = multi.tiles.reduce((b, t) => (t.rect.w * t.rect.h > b.rect.w * b.rect.h ? t : b), multi.tiles[0]);
+    multi.waitSound = !!S.soundFollow;
+    selectTile(big.i);
+    multi.tiles.forEach(t => showEntry(t, t.entry));
+  }
+  function tilePhGrid(text) {
+    ui.grid.textContent = '';
+    ui.grid.appendChild(placeholder(text));
+  }
+  const sceneFinished = () => multi.tiles.every(x => x.kind !== 'video' || x.done);
+
+  function videoDone(t, gen) {
+    if (gen !== t.gen || t.done) return;
+    t.done = true;
+    handOver(t);
+    if (sceneFinished()) { newScene(); return; }
+    fillWithPicture(t); // keep the space busy until the round's other videos finish
+  }
+  function imageDone(t, gen) {
+    if (gen !== t.gen) return;
+    if (sceneFinished()) { newScene(); return; } // a round of pictures only: move on
+    fillWithPicture(t);
+  }
+  async function fillWithPicture(t) {
+    const sc = multi.scene, gen = t.gen;
+    // a well-fitting picture already showing can simply stay longer
+    const keepable = t.kind === 'image' && t.media && t.media.style.objectFit === 'cover';
+    const e = await pickFiller(t.rect.w / t.rect.h, sc, keepable);
+    if (sc !== multi.scene || gen !== t.gen) return;
+    if (!e && keepable) {
+      t.timer = { dur: S.slideSecs * 1000, left: S.slideSecs * 1000, id: 0, done: () => imageDone(t, gen) };
+      if (st.open && !ui.sheetWrap.classList.contains('show')) tResume(t);
+      return;
+    }
+    if (e) {
+      await ensureAspect(e);
+      if (sc !== multi.scene || gen !== t.gen) return;
+      showEntry(t, e);
+    } else if (t.media && t.media.tagName === 'VIDEO') {
+      t.media.currentTime = 0; t.media.play().catch(() => {}); // nothing else to show: replay
+    }
+  }
+  function skipTile(t) {
+    if (!t) return;
+    toast('Skipped');
+    if (t.kind === 'video' && !t.done) videoDone(t, t.gen); else imageDone(t, t.gen);
   }
 
   const tileMuted = t => S.muted || multi.tiles[multi.sel] !== t;
@@ -2111,38 +2321,6 @@
     });
   }
 
-  async function fillTile(t) {
-    clearTile(t);
-    const gen = t.gen;
-    for (;;) {
-      if (!st.multi || gen !== t.gen) return;
-      while (multi.next < st.items.length) {
-        const it = st.items[multi.next++];
-        const list = it.media.filter(m => m.type === 'image' || m.type === 'video' || (m.type === 'embed' && m.rg));
-        if (list.length) { t.item = it; t.list = list; showTile(t, 0); return; }
-      }
-      if (st.done) {
-        // feed finished: start again from the top (if there's enough to fill the tiles)
-        const playable = st.items.filter(it => it.media.some(m => m.type === 'image' || m.type === 'video')).length;
-        if (playable > 4) { multi.next = 0; toast('End of feed \u00b7 starting again'); continue; }
-        t.item = null; t.cap.textContent = ''; tilePh(t, 'End of feed'); return;
-      }
-      tilePh(t, 'Loading\u2026');
-      await moreItems();
-    }
-  }
-
-  function nextTileMedia(t) {
-    handOver(t);
-    if (t.mi < t.list.length - 1) showTile(t, t.mi + 1); else fillTile(t);
-  }
-  function skipTile(t) {
-    if (!t) return;
-    handOver(t);
-    toast('Skipped');
-    fillTile(t);
-  }
-
   // When the selected tile's video with sound finishes, pass the sound to the other
   // tile that most recently started something with sound. If none has sound yet,
   // the next tile to start a video with sound takes over.
@@ -2184,91 +2362,76 @@
     t.tl.style.width = ((1 - T.left / T.dur) * 100) + '%';
   }
 
-  // RedGifs' own player inside a tile. Tap its sound button to hear it; it moves on after a fixed time.
-  function tileEmbed(t, m, gen) {
-    if (gen !== t.gen) return;
-    if (t.media) { const old = t.media; if (old.tagName === 'VIDEO') { old.pause(); releaseAudio(old); old.removeAttribute('src'); } old.remove(); t.media = null; }
-    clearTimeout(t.watch);
-    const f = document.createElement('iframe');
-    f.className = 'tframe';
-    f.allow = 'autoplay; fullscreen; encrypted-media';
-    f.src = `https://www.redgifs.com/ifr/${m.rg}`;
-    t.el.insertBefore(f, t.tl);
-    t.media = f;
-    const secs = Math.max(EMBED_SECS, S.slideSecs);
-    t.timer = { dur: secs * 1000, left: secs * 1000, id: 0, done: () => { if (gen === t.gen) nextTileMedia(t); } };
-    if (st.open && !ui.sheetWrap.classList.contains('show')) tResume(t);
-    if (!st.rgTileHint) { st.rgTileHint = true; toast("RedGifs' player: tap its speaker to hear it"); }
-  }
-
-  function showTile(t, mi) {
+  function showEntry(t, entry) {
     clearTile(t);
-    const gen = t.gen;
-    const m = t.list[mi];
-    t.mi = mi;
-    t.openedAt = Date.now();
-    t.played = 0;
-    t.cap.textContent = `r/${t.item.sub} \u00b7 ${t.item.title}` + (t.list.length > 1 ? `  (${mi + 1}/${t.list.length})` : '');
-    const next = () => { if (gen === t.gen) nextTileMedia(t); };
-    if (m.type === 'embed' && m.rg) { tileEmbed(t, m, gen); return; }
+    const gen = t.gen, m = entry.m;
+    Object.assign(t, { entry, item: entry.it, list: [m], mi: 0, kind: entry.kind, done: false, played: 0, openedAt: Date.now() });
+    t.cap.textContent = `r/${entry.it.sub} \u00b7 ${entry.it.title}`;
     let e;
-    if (m.type === 'image') {
+    if (entry.kind === 'image') {
+      const finish = () => imageDone(t, gen);
       e = document.createElement('img');
       e.referrerPolicy = 'no-referrer';
       e.decoding = 'async';
       e.alt = '';
       e.addEventListener('load', () => {
         if (gen !== t.gen) return;
-        e._land = e.naturalWidth > e.naturalHeight * 1.15; applyRot(e);
-        if (!t.timer) { t.timer = { dur: S.slideSecs * 1000, left: S.slideSecs * 1000, id: 0, done: next }; if (st.open && !ui.sheetWrap.classList.contains('show')) tResume(t); }
+        e._land = e.naturalWidth > e.naturalHeight * 1.15;
+        fitTile(t);
+        if (!t.timer) { t.timer = { dur: S.slideSecs * 1000, left: S.slideSecs * 1000, id: 0, done: finish }; if (st.open && !ui.sheetWrap.classList.contains('show')) tResume(t); }
       });
       e.addEventListener('error', () => {
         if (gen !== t.gen) return;
-        if (e._retried) { next(); return; }
+        if (e._retried) { setTimeout(finish, 300); return; }
         e._retried = true;
-        gmGet(m.src, 'blob').then(b => { if (gen === t.gen) e.src = URL.createObjectURL(b); }).catch(next);
+        gmGet(m.src, 'blob').then(bl => { if (gen === t.gen) e.src = URL.createObjectURL(bl); }).catch(() => setTimeout(finish, 300));
       });
       e.src = m.src;
     } else {
+      const finish = () => videoDone(t, gen);
       e = document.createElement('video');
       e.playsInline = true; e.setAttribute('playsinline', '');
       e.preload = 'auto'; e.loop = false; e._wantPlay = true;
       setSound(e, tileMuted(t));
       e._m = m;
-      e.addEventListener('loadedmetadata', () => { e._land = e.videoWidth > e.videoHeight * 1.15; applyRot(e); });
+      e.addEventListener('loadedmetadata', () => {
+        if (!entry.a && e.videoWidth) entry.a = e.videoWidth / e.videoHeight;
+        e._land = e.videoWidth > e.videoHeight * 1.15;
+        fitTile(t);
+      });
       e.addEventListener('playing', () => clearTimeout(t.watch));
-      e.addEventListener('rsvfail', () => { if (gen === t.gen) next(); });
+      e.addEventListener('rsvfail', () => { if (gen === t.gen) finish(); });
       watchSound(e, () => { if (gen === t.gen) tileBadge(t); });
       e.addEventListener('timeupdate', () => { if (gen === t.gen && e.duration) { t.tl.style.transition = 'none'; t.tl.style.width = (e.currentTime / e.duration) * 100 + '%'; } });
       e.addEventListener('ended', () => {
         if (gen !== t.gen) return;
         const d = isFinite(e.duration) && e.duration > 0 ? e.duration : 0;
         t.played += d;
-        if (!d || t.played + 0.05 >= S.slideSecs) next();
+        if (!d || t.played + 0.05 >= S.slideSecs) finish();
         else { e.currentTime = 0; e.play().catch(() => {}); }
       });
       if (m.vreddit) useReddit(e, m);
-      else if (m.rg) useRedgifs(e, m, () => { if (gen === t.gen) tileEmbed(t, m, gen); }, true);
+      else if (m.rg) useRedgifs(e, m, () => { if (gen === t.gen) finish(); });
       else {
         e.src = m.src;
         e.addEventListener('error', () => {
           if (gen !== t.gen) return;
-          if (e._retried) { next(); return; }
+          if (e._retried) { finish(); return; }
           e._retried = true;
-          gmGet(m.src, 'blob').then(b => { if (gen === t.gen) { e.src = URL.createObjectURL(b); e.play().catch(() => {}); } }).catch(next);
+          gmGet(m.src, 'blob').then(bl => { if (gen === t.gen) { e.src = URL.createObjectURL(bl); e.play().catch(() => {}); } }).catch(finish);
         });
       }
       // give up on a video that never starts
-      t.watch = setTimeout(() => { if (gen === t.gen && e.readyState < 2 && !t.userPaused) next(); }, 15000);
+      t.watch = setTimeout(() => { if (gen === t.gen && e.readyState < 2 && !t.userPaused) finish(); }, 15000);
       e.play().catch(err => {
         if (err && err.name === 'NotAllowedError' && !e.muted) { e.muted = true; e._blockedSound = true; soundBlocked(true); }
         e.play().catch(() => {});
       });
     }
     e.classList.add('m');
-    applyRot(e);
     t.el.insertBefore(e, t.tl);
     t.media = e;
+    fitTile(t);
   }
 
   /* ------------------------------------------------------------------ *
@@ -2471,8 +2634,20 @@
       const dir = DIRS[k], sl = multi.sel;
       if (dir) {
         handled();
-        const to = { left: sl % 2 ? sl - 1 : sl, right: sl % 2 ? sl : sl + 1, up: sl >= 2 ? sl - 2 : sl, down: sl < 2 ? sl + 2 : sl }[dir];
-        selectTile(to, true);
+        const c = t => { const r = t.el.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; };
+        const from = multi.tiles[sl];
+        if (from) {
+          const [fx, fy] = c(from);
+          let best = null, bs = Infinity;
+          multi.tiles.forEach(t => {
+            if (t === from) return;
+            const [x, y] = c(t), dx = x - fx, dy = y - fy;
+            const along = dir === 'right' ? dx : dir === 'left' ? -dx : dir === 'down' ? dy : -dy;
+            const across = dir === 'left' || dir === 'right' ? Math.abs(dy) : Math.abs(dx);
+            if (along > 2 && along + across * 2 < bs) { bs = along + across * 2; best = t; }
+          });
+          if (best) selectTile(best.i, true);
+        }
         return;
       }
       if (k === ' ' || k === 'MediaPlayPause') { handled(); pauseTile(multi.tiles[sl]); return; }
