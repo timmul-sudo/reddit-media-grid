@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Reddit Swipe Viewer
 // @namespace    reddit-swipe-viewer
-// @version      2.5.1
+// @version      2.6.0
 // @homepageURL  https://github.com/timmul-sudo/reddit-media-grid
 // @updateURL    https://timmul-sudo.github.io/reddit-media-grid/reddit-swipe-viewer.user.js
 // @downloadURL  https://timmul-sudo.github.io/reddit-media-grid/reddit-swipe-viewer.user.js
@@ -328,6 +328,9 @@
   :host{all:initial}
   *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
   .root{position:fixed;inset:0;background:#000;color:#fff;font:14px/1.35 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow:hidden;--fit:contain;user-select:none;-webkit-user-select:none}
+  .swipecard{position:absolute;inset:0;overflow:hidden;background:#000;pointer-events:none;box-shadow:0 18px 50px #000c;
+    transition:transform .48s cubic-bezier(.5,0,.75,.2),opacity .48s ease-in;transform-origin:50% 100%}
+  .swipecard.away{transform:translateY(-108%) rotate(-4deg) scale(.94);opacity:.85}
   .scroller{position:absolute;inset:0;overflow-y:scroll;scroll-snap-type:y mandatory;overscroll-behavior:contain;scrollbar-width:none}
   .scroller::-webkit-scrollbar{display:none}
   .slide{position:relative;height:100%;width:100%;scroll-snap-align:start;scroll-snap-stop:always;overflow:hidden}
@@ -786,7 +789,7 @@
         if (st.done && st.active === st.items.length - 1) toast('End of feed');
       }
       if (st.active < 0 && st.items.length) setActive(0);
-      if (st.wantNext && added) { st.wantNext = false; setTimeout(() => goTo(st.active + 1), 50); }
+      if (st.wantNext && added) { const sw = st.wantNext === 'swipe'; st.wantNext = false; setTimeout(() => goTo(st.active + 1, sw), 50); }
       else if (st.wantNext && st.done) { st.wantNext = false; toast('End of feed'); }
     } catch (e) {
       if (gen !== st.gen) return;
@@ -1320,13 +1323,39 @@
     }
   }
 
-  function goTo(i) {
+  function goTo(i, swipe) {
     if (i < 0) return;
     if (i >= st.items.length) {
-      if (!st.done) { st.wantNext = true; loadMore(); } else toast('End of feed');
+      if (!st.done) { st.wantNext = swipe ? 'swipe' : true; loadMore(); } else toast('End of feed');
       return;
     }
+    if (swipe && i === st.active + 1 && cardSwipe(i)) return;
     scroller.scrollTo({ top: i * scroller.clientHeight, behavior: 'smooth' });
+  }
+
+  // Autoplay's move to the next post: the finished post lifts off as a card and slides away,
+  // revealing the next one already playing underneath.
+  function cardSwipe(i) {
+    const old = scroller.children[st.active];
+    if (!old || !old.firstChild || !scroller.children[i] || st.swiping) return false;
+    st.swiping = true;
+    deactivate(old);
+    const card = el('div', 'swipecard');
+    const content = [...old.childNodes];
+    content.forEach(n => card.appendChild(n)); // move (not copy) so the last frame stays on screen
+    scroller.after(card);
+    // jump to the next post underneath (it starts playing straight away)
+    scroller.scrollTo({ top: i * scroller.clientHeight, behavior: 'instant' });
+    setActive(i);
+    requestAnimationFrame(() => requestAnimationFrame(() => card.classList.add('away')));
+    setTimeout(() => {
+      // put the old post back if it's still loaded, otherwise tidy it away
+      if (old._mounted && !old.firstChild) content.forEach(n => old.appendChild(n));
+      else card.querySelectorAll('video').forEach(v => { v.pause(); releaseAudio(v); v.removeAttribute('src'); try { v.load(); } catch (e) { /* ignore */ } });
+      card.remove();
+      st.swiping = false;
+    }, 520);
+    return true;
   }
 
   /* ------------------------------------------------------------------ *
@@ -1351,7 +1380,7 @@
     if (!it) return;
     const g = s.querySelector('.gal');
     if (g && gi < it.media.length - 1) { g.scrollTo({ left: (gi + 1) * g.clientWidth, behavior: 'smooth' }); return; }
-    goTo(st.active + 1);
+    goTo(st.active + 1, true);
   }
 
   function startTimer(secs) {
