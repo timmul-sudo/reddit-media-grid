@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Reddit Swipe Viewer
 // @namespace    reddit-swipe-viewer
-// @version      2.5.0
+// @version      2.5.1
 // @homepageURL  https://github.com/timmul-sudo/reddit-media-grid
 // @updateURL    https://timmul-sudo.github.io/reddit-media-grid/reddit-swipe-viewer.user.js
 // @downloadURL  https://timmul-sudo.github.io/reddit-media-grid/reddit-swipe-viewer.user.js
@@ -429,6 +429,7 @@
   .tile{position:absolute;overflow:hidden;background:#000}
   .tile .tl.bottom{top:auto;bottom:0}
   .tile.lift{z-index:3}
+  .tile,.tile *{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
   .tile.zooming{transition:left .34s cubic-bezier(.2,.8,.2,1),top .34s cubic-bezier(.2,.8,.2,1),width .34s cubic-bezier(.2,.8,.2,1),height .34s cubic-bezier(.2,.8,.2,1)}
   .tile.zooming .m{width:100%!important;height:100%!important}
   .tile.zoomed::after{opacity:0!important}
@@ -596,7 +597,26 @@
       const p = st.tap;
       if (p && !p.moved && Math.hypot(e.clientX - p.x, e.clientY - p.y) > 10) p.moved = true;
     }, true);
-    root.addEventListener('pointercancel', () => { if (st.tap) st.tap.moved = true; }, true);
+    root.addEventListener('pointercancel', () => { if (st.tap) st.tap.moved = true; clearTimeout(st.lpTimer); }, true);
+    // 4-up: long-press a tile to zoom it in or out
+    root.addEventListener('pointerdown', e => {
+      clearTimeout(st.lpTimer);
+      const tileEl = st.multi && e.target.closest && e.target.closest('.tile');
+      if (!tileEl) return;
+      const p = st.tap;
+      st.lpTimer = setTimeout(() => {
+        if (!st.multi || st.tap !== p || p.moved) return;
+        const t = multi.tiles[+tileEl.dataset.t];
+        if (!t) return;
+        p.long = true;
+        clearTimeout(multi.tapTimer);
+        multi.lastTap = null;
+        zoomTile(t, multi.zoom !== t);
+        try { if (navigator.vibrate) navigator.vibrate(12); } catch (er) { /* ignore */ }
+      }, 450);
+    }, true);
+    root.addEventListener('pointerup', () => clearTimeout(st.lpTimer), true);
+    root.addEventListener('contextmenu', e => { if (e.target.closest && e.target.closest('.tile')) e.preventDefault(); }, true);
     // 4-up: swipe sideways on a tile to skip it
     root.addEventListener('pointerup', e => {
       const p = st.tap;
@@ -2110,6 +2130,7 @@
     }
     const tileEl = e.target.closest('.tile');
     if (tileEl && st.multi) {
+      if (st.tap && st.tap.long) { st.tap = null; return; } // that was a long press (zoom), not a tap
       if (!isRealTap()) return;
       if (st.tapWasHidden) { root.classList.remove('clean'); poke(); return; }
       const t = multi.tiles[+tileEl.dataset.t];
@@ -2479,7 +2500,6 @@
     multi.sel = i;
     multi.tiles.forEach(t => { t.el.classList.toggle('sel', t.i === i); tileBadge(t); });
     updateTileSound();
-    if (announce && !S.muted) { const t = multi.tiles[i]; if (t && t.media && t.media.tagName === 'VIDEO') toast('Sound: this tile'); }
   }
 
   function clearTile(t) {
@@ -2579,6 +2599,7 @@
       e.referrerPolicy = 'no-referrer';
       e.decoding = 'async';
       e.alt = '';
+      e.draggable = false;
       e.addEventListener('load', () => {
         if (gen !== t.gen) return;
         e._land = e.naturalWidth > e.naturalHeight * 1.15;
