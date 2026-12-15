@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Reddit Swipe Viewer
 // @namespace    reddit-swipe-viewer
-// @version      2.9.0
+// @version      2.10.0
 // @homepageURL  https://github.com/timmul-sudo/reddit-media-grid
 // @updateURL    https://timmul-sudo.github.io/reddit-media-grid/reddit-swipe-viewer.user.js
 // @downloadURL  https://timmul-sudo.github.io/reddit-media-grid/reddit-swipe-viewer.user.js
@@ -387,6 +387,14 @@
   .tapsound{position:absolute;left:50%;top:72px;transform:translateX(-50%);display:none;align-items:center;gap:8px;padding:11px 18px;border:0;border-radius:999px;background:#ff4500;color:#fff;font:600 15px system-ui,sans-serif;z-index:6;box-shadow:0 4px 16px #0008}
   .tapsound.show{display:flex}
   .tapsound svg{width:20px;height:20px}
+  .loginbar{position:absolute;left:50%;top:128px;transform:translateX(-50%);display:none;align-items:center;gap:10px;padding:8px 8px 8px 16px;border-radius:999px;background:#1a1a1b;border:1px solid #444;color:#ddd;font:14px system-ui,sans-serif;z-index:7;box-shadow:0 4px 16px #0008;max-width:94%;white-space:nowrap}
+  .loginbar.show{display:flex}
+  .loginbar span{overflow:hidden;text-overflow:ellipsis}
+  .loginbar button{border:0;border-radius:999px;padding:8px 14px;font:600 14px system-ui,sans-serif;cursor:pointer}
+  .loginbar .li{background:#ff4500;color:#fff}
+  .loginbar .lx{background:transparent;color:#aaa;padding:8px 10px}
+  .root.tv .loginbar{top:180px;font-size:20px}
+  .acct{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:4px 0 8px;font-size:14px;color:#ccc}
   .root.tv .tapsound{top:110px;font-size:22px;padding:16px 26px}
   .diag{position:absolute;left:8px;right:8px;top:60px;max-height:70%;overflow:auto;background:#000e;border:1px solid #fff4;border-radius:12px;padding:12px;z-index:7;display:none;font:11.5px/1.45 ui-monospace,Menlo,monospace;color:#eee;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;overflow-x:hidden;user-select:text}
   .diag.show{display:block}
@@ -552,6 +560,7 @@
         <button data-a="open">${svg('open')}<span>Open post</span></button>
         <button data-a="close">${svg('close')}<span>Exit viewer</span></button>
       </div>
+      <div class="loginbar"><span>Not logged in to Reddit</span><button class="li">Log in</button><button class="lx" aria-label="Not now">\u2715</button></div>
       <button class="tapsound" data-a="unlock">${svg('sound')}<span>Tap for sound</span></button>
       <div class="diag"></div>
       <div class="listen">
@@ -578,7 +587,7 @@
     ui = {
       feed: q('.feed'), meta: q('.meta'), title: q('.title'), stats: q('.stats'), bar: q('.bar'), range: q('.bar input'),
       t0: q('.t0'), t1: q('.t1'), status: q('.status'), toast: q('.toast'), sheetWrap: q('.sheet-wrap'), sheet: q('.sheet'),
-      flash: q('.flash'), fs: q('[data-a="fs"]'), auto: q('[data-a="auto"]'), tbar: q('.tline div'), note: q('.note'), tvbar: q('.tvbar'), grid: q('.grid'), tapsound: q('.tapsound'), diag: q('.diag'), mute: q('[data-a="mute"]'), land: q('[data-a="land"]'), fit: q('[data-a="fit"]'),
+      flash: q('.flash'), fs: q('[data-a="fs"]'), auto: q('[data-a="auto"]'), tbar: q('.tline div'), note: q('.note'), tvbar: q('.tvbar'), grid: q('.grid'), tapsound: q('.tapsound'), loginbar: q('.loginbar'), diag: q('.diag'), mute: q('[data-a="mute"]'), land: q('[data-a="land"]'), fit: q('[data-a="fit"]'),
     };
 
     nearObs = new IntersectionObserver(es => es.forEach(e => (e.isIntersecting ? mount(e.target) : unmount(e.target))),
@@ -590,7 +599,7 @@
     root.addEventListener('click', e => {
       if (!st.fsOnTap) return;
       st.fsOnTap = false;
-      if (fsEl() || e.target.closest('[data-a], .sheet-wrap')) return;
+      if (fsEl() || e.target.closest('[data-a], .sheet-wrap, .loginbar')) return;
       e.stopPropagation();
       requestFs().catch(() => {});
     }, true);
@@ -675,7 +684,90 @@
     ui.auto.classList.toggle('on', !!S.autoplay);
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) pauseTimer(); else resumeTimer();
+      // back from logging in (in another tab): check again
+      if (!document.hidden && st.loginPending) { st.loginPending = false; checkLogin(true); }
     });
+    ui.loginbar.addEventListener('click', e => e.stopPropagation());
+    ui.loginbar.querySelector('.li').addEventListener('click', () => { ui.loginbar.classList.remove('show'); openLogin(); });
+    ui.loginbar.querySelector('.lx').addEventListener('click', () => { ui.loginbar.classList.remove('show'); st.loginDismissed = true; });
+  }
+
+  /* ------------------------------------------------------------------ *
+   * Reddit account: are you logged in, log in, switch account
+   * ------------------------------------------------------------------ */
+  // Resolves to { name, modhash } when logged in, null when not, undefined if it couldn't tell
+  async function whoAmI() {
+    try {
+      let j;
+      if (ON_REDDIT) {
+        const r = await fetch(`${location.origin}/api/me.json?raw_json=1`, { credentials: 'include' });
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        j = await r.json();
+      } else j = JSON.parse(await gmGet('https://www.reddit.com/api/me.json?raw_json=1'));
+      const d = j && (j.data || j);
+      return d && d.name ? { name: d.name, modhash: d.modhash || '' } : null;
+    } catch (e) { return /HTTP 40[13]/.test(e.message) ? null : undefined; }
+  }
+  async function checkLogin(force) {
+    if (st.meChecking) return st.meChecking;
+    if (!force && st.me !== undefined) return st.me;
+    st.meChecking = whoAmI().then(me => {
+      st.meChecking = null;
+      if (me === undefined) return st.me; // couldn't tell (network problem): don't nag
+      const was = S.meName || '';
+      st.me = me;
+      const now = me ? me.name : '';
+      if (now !== was) {
+        // different account (or logged out): its communities list no longer applies
+        S.meName = now; S.mySubs = []; S.mySubsAt = 0; save();
+        if (was && now) toast('Logged in as u/' + now);
+      }
+      if (ui.loginbar) ui.loginbar.classList.toggle('show', !me && !st.loginDismissed && st.open && !ui.sheetWrap.classList.contains('show'));
+      if (st.sheetAcct) st.sheetAcct();
+      return me;
+    });
+    return st.meChecking;
+  }
+  const loginUrl = () => 'https://www.reddit.com/login/?dest=' +
+    encodeURIComponent(ON_REDDIT ? location.origin + location.pathname : 'https://www.reddit.com/');
+  function openLogin() {
+    if (ON_REDDIT) {
+      // log in in this tab, then come straight back to this page
+      try { exitFs(); } catch (e) { /* ignore */ }
+      location.href = loginUrl();
+      return;
+    }
+    // the viewer page: log in in a new tab, and check again when you come back here
+    st.loginPending = true;
+    window.open(loginUrl(), '_blank', 'noopener');
+  }
+  // Log out of Reddit (old.reddit's logout form), so you can log in as someone else
+  function logOut(me) {
+    return new Promise(resolve => {
+      if (!me || !me.modhash) return resolve(false);
+      GM_xmlhttpRequest({
+        method: 'POST', url: 'https://old.reddit.com/logout', timeout: 20000,
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        data: 'uh=' + encodeURIComponent(me.modhash) + '&top=off',
+        onload: () => resolve(true), onerror: () => resolve(false), ontimeout: () => resolve(false),
+      });
+    });
+  }
+  async function switchAccount() {
+    toast('Logging out\u2026');
+    const me = await whoAmI();
+    if (me) await logOut(me);
+    const after = await whoAmI();
+    if (after) {
+      // Reddit didn't let the script log out: do it on Reddit's own page instead
+      toast("Tap 'logout' at the top right, then log in with the other account");
+      st.loginPending = true;
+      if (ON_REDDIT) setTimeout(() => { location.href = 'https://old.reddit.com/'; }, 1500);
+      else window.open('https://old.reddit.com/', '_blank', 'noopener');
+      return;
+    }
+    st.me = null; S.meName = ''; S.mySubs = []; S.mySubsAt = 0; save();
+    openLogin();
   }
 
   /* ------------------------------------------------------------------ *
@@ -700,6 +792,7 @@
     // on the Reddit front page, swipe your home feed (but an app launch keeps the last feed)
     const onHome = ON_REDDIT && /^\/(best|hot|new|top|rising)?\/?$/i.test(location.pathname);
     const fromUrl = (m && m[1]) || (onHome && (!auto || /^#swipe\b/i.test(location.hash)) ? HOME : null);
+    checkLogin(false);
     // open in 4-up (split) mode if that's the setting (not in sound-only mode, which is one at a time)
     st.wantMulti = !!S.startMulti && S.filter !== 'sound';
     if (fromUrl && fromUrl.toLowerCase() !== cleanSub(S.sub).toLowerCase()) { S.sub = fromUrl; remember(fromUrl); save(); reset(); }
@@ -747,6 +840,7 @@
     scroller.querySelectorAll('video').forEach(v => { v._wantPlay = false; v.pause(); });
     scroller.querySelectorAll('.cell').forEach(c => c._m && c._m.type === 'embed' && embedOff(c, c._m));
     host.style.display = 'none';
+    if (ui.loginbar) ui.loginbar.classList.remove('show');
     document.documentElement.style.overflow = prevOverflow;
     if (!fromPop && history.state && history.state.rsv) { try { history.back(); } catch (e) { /* ignore */ } }
   }
@@ -2090,6 +2184,33 @@
     timeRow = group('Time range', TIMES, 't');
     timeRow.style.display = timed(draft.sort) ? '' : 'none';
     group('Show', FILTERS, 'filter');
+
+    // Reddit account
+    sh.appendChild(el('div', 'lbl', 'Reddit account'));
+    const acct = el('div', 'acct');
+    sh.appendChild(acct);
+    const drawAcct = () => {
+      acct.textContent = '';
+      const row = el('div', 'chips');
+      if (st.me) {
+        acct.appendChild(el('span', null, 'Logged in as u/' + st.me.name));
+        const sw = el('button', null, 'Switch account');
+        sw.addEventListener('click', () => { hideSheet(); switchAccount(); });
+        row.appendChild(sw);
+      } else if (st.me === null) {
+        acct.appendChild(el('span', null, 'Not logged in. Your communities and home feed need you logged in.'));
+        const li = el('button', 'sel', 'Log in to Reddit');
+        li.addEventListener('click', () => { hideSheet(); openLogin(); });
+        row.appendChild(li);
+      } else {
+        acct.appendChild(el('span', null, 'Checking\u2026'));
+      }
+      acct.appendChild(row);
+    };
+    st.sheetAcct = () => { if (sh.contains(acct)) drawAcct(); };
+    drawAcct();
+    checkLogin(false);
+    if (ui.loginbar) ui.loginbar.classList.remove('show');
 
     sh.appendChild(el('div', 'lbl', 'Options'));
     const toggle = (key, text) => {
