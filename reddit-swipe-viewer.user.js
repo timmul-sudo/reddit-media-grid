@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Reddit Swipe Viewer
 // @namespace    reddit-swipe-viewer
-// @version      2.2.0
+// @version      2.3.0
 // @homepageURL  https://github.com/timmul-sudo/reddit-media-grid
 // @updateURL    https://timmul-sudo.github.io/reddit-media-grid/reddit-swipe-viewer.user.js
 // @downloadURL  https://timmul-sudo.github.io/reddit-media-grid/reddit-swipe-viewer.user.js
@@ -47,7 +47,7 @@
 
   const SORTS = [['best', 'Best'], ['hot', 'Hot'], ['new', 'New'], ['rising', 'Rising'], ['top', 'Top'], ['controversial', 'Controversial']];
   const TIMES = [['hour', 'Hour'], ['day', 'Today'], ['week', 'Week'], ['month', 'Month'], ['year', 'Year'], ['all', 'All time']];
-  const FILTERS = [['all', 'Images + videos'], ['image', 'Images only'], ['video', 'Videos only']];
+  const FILTERS = [['all', 'Images + videos'], ['image', 'Images only'], ['video', 'Videos only'], ['sound', 'Videos with sound']];
   const timed = s => s === 'top' || s === 'controversial';
 
   // Trusted Types safety (in case the page enforces it)
@@ -677,6 +677,7 @@
     scroller.scrollTop = 0;
     updateFeedLabel(); updateInfo();
     loadMore();
+    if (st.multi && S.filter === 'sound') exitMulti(true); // sound-only is one at a time
     if (st.multi) { multi.next = 0; multi.queue = []; newScene(); }
   }
 
@@ -684,7 +685,16 @@
     if (S.hideNsfw && it.nsfw) return false;
     if (S.filter === 'image') return it.kind === 'image';
     if (S.filter === 'video') return it.kind === 'video';
+    // sound only: Reddit videos that say they have sound, and RedGifs (checked when shown)
+    if (S.filter === 'sound') return it.media.some(m => (m.vreddit && m.hasAudio) || (m.rg && m.rgAudio !== false));
     return true;
+  }
+  // in sound-only mode, move past a video that turns out to be silent
+  function skipIfSilent(v) {
+    if (S.filter !== 'sound' || st.multi || v !== st.cur || soundState(v) !== false || v._silentSkip) return;
+    v._silentSkip = true;
+    toast('No sound \u00b7 skipped');
+    setTimeout(() => { if (v === st.cur) goTo(st.active + 1); }, 400);
   }
 
   async function loadMore() {
@@ -694,7 +704,7 @@
     if (st.items.length) status('Loading more\u2026', true); else status('Loading ' + feedName(cleanSub(S.sub)) + '\u2026');
     try {
       let added = 0, pages = 0;
-      while (!added && pages < 6) {
+      while (!added && pages < (S.filter === 'sound' ? 12 : 6)) {
         const res = await fetchPage(st.after);
         if (gen !== st.gen) return;
         pages++;
@@ -958,7 +968,7 @@
     v.addEventListener('timeupdate', () => { if (v === st.cur) updateProgress(); });
     v.addEventListener('ended', () => onVideoEnded(v));
     v._m = m;
-    watchSound(v, () => { if (v === st.cur) { updateInfo(); if (soundState(v)) mutedHint(); } });
+    watchSound(v, () => { if (v === st.cur) { updateInfo(); if (soundState(v)) mutedHint(); skipIfSilent(v); } });
     if (m.vreddit) {
       useReddit(v, m);
     } else if (m.rg) {
@@ -1223,6 +1233,7 @@
       }
     });
     st.cur = curV;
+    if (curV) skipIfSilent(curV);
     stopAuto();
     if (S.autoplay && st.open) {
       const m = (s.querySelectorAll('.cell')[gi] || {})._m;
@@ -1350,7 +1361,7 @@
   function updateFeedLabel() {
     const sort = (SORTS.find(x => x[0] === sortFor(isHome())) || ['', S.sort])[1];
     const time = timed(S.sort) ? ' \u00b7 ' + (TIMES.find(x => x[0] === S.t) || ['', S.t])[1] : '';
-    const f = S.filter === 'image' ? ' \u00b7 Images' : S.filter === 'video' ? ' \u00b7 Videos' : '';
+    const f = S.filter === 'image' ? ' \u00b7 Images' : S.filter === 'video' ? ' \u00b7 Videos' : S.filter === 'sound' ? ' \u00b7 Sound only' : '';
     ui.feed.textContent = `${cleanSub(S.sub) ? feedName(cleanSub(S.sub)) : 'r/\u2026'} \u00b7 ${sort}${time}${f}`;
   }
 
@@ -2095,6 +2106,7 @@
   const multi = { tiles: [], sel: 0, next: 0, queue: [], scene: 0, layout: null };
 
   function enterMulti() {
+    if (S.filter === 'sound') { toast('Sound-only shows one video at a time. Switch "Show" in the feed settings to use 4-up'); return; }
     if (st.multi || !st.items.length) { if (!st.items.length) toast('Load a feed first'); return; }
     stopAuto();
     const s = scroller.children[st.active];
