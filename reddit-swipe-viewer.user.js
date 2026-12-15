@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Reddit Swipe Viewer
 // @namespace    reddit-swipe-viewer
-// @version      2.4.0
+// @version      2.5.0
 // @homepageURL  https://github.com/timmul-sudo/reddit-media-grid
 // @updateURL    https://timmul-sudo.github.io/reddit-media-grid/reddit-swipe-viewer.user.js
 // @downloadURL  https://timmul-sudo.github.io/reddit-media-grid/reddit-swipe-viewer.user.js
@@ -423,11 +423,15 @@
   .actions .go{background:#ff4500;color:#fff}
   .actions .cancel{background:#333;color:#ddd;flex:0 0 34%}
   /* ---- 4-up mode ---- */
-  .grid{position:absolute;inset:0;display:none;background:#000;touch-action:none;overflow:hidden}
+  .grid{position:absolute;inset:0;z-index:0;display:none;background:#000;touch-action:none;overflow:hidden}
   .root.multi .grid{display:block}
   .root.multi .scroller,.root.multi .info,.root.multi .tline{display:none}
   .tile{position:absolute;overflow:hidden;background:#000}
   .tile .tl.bottom{top:auto;bottom:0}
+  .tile.lift{z-index:3}
+  .tile.zooming{transition:left .34s cubic-bezier(.2,.8,.2,1),top .34s cubic-bezier(.2,.8,.2,1),width .34s cubic-bezier(.2,.8,.2,1),height .34s cubic-bezier(.2,.8,.2,1)}
+  .tile.zooming .m{width:100%!important;height:100%!important}
+  .tile.zoomed::after{opacity:0!important}
   .tile::after{content:"";position:absolute;inset:0;box-shadow:inset 0 0 36px 4px rgba(255,255,255,.07),inset 0 0 0 1px rgba(255,255,255,.18);pointer-events:none;z-index:2;opacity:0;transition:opacity .4s ease}
   .tile.sel::after{opacity:1}
   .tile .cap{position:absolute;left:0;right:0;bottom:0;padding:20px 10px 8px;font-size:12px;line-height:1.3;background:linear-gradient(#0000,#000c);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none;z-index:1}
@@ -2109,7 +2113,16 @@
       if (!isRealTap()) return;
       if (st.tapWasHidden) { root.classList.remove('clean'); poke(); return; }
       const t = multi.tiles[+tileEl.dataset.t];
-      if (multi.sel === t.i) pauseTile(t); else { multi.waitSound = false; selectTile(t.i, true); }
+      const now = Date.now();
+      if (multi.lastTap && multi.lastTap.t === t && now - multi.lastTap.at < 320) {
+        clearTimeout(multi.tapTimer);
+        multi.lastTap = null;
+        zoomTile(t, multi.zoom !== t);
+        return;
+      }
+      multi.lastTap = { t, at: now };
+      if (multi.sel !== t.i) { multi.waitSound = false; selectTile(t.i, true); }
+      else { clearTimeout(multi.tapTimer); multi.tapTimer = setTimeout(() => pauseTile(t), 330); }
       return;
     }
     const c = e.target.closest('.cell');
@@ -2167,6 +2180,7 @@
   function exitMulti(quiet) {
     if (!st.multi) return;
     multi.scene++; // cancels anything still being prepared
+    multi.zoom = null;
     const t = multi.tiles[multi.sel];
     const idx = Math.max(0, t && t.item ? st.items.indexOf(t.item) : st.active);
     multi.tiles.forEach(clearTile);
@@ -2251,13 +2265,43 @@
       const t = multi.tiles[slot];
       // whole pixels with no gaps between neighbours
       const L = Math.round(x), T = Math.round(y), R = Math.round(x + w), B = Math.round(y + h);
-      Object.assign(t.el.style, { left: L + 'px', top: T + 'px', width: (R - L) + 'px', height: (B - T) + 'px' });
-      t.el.style.setProperty('--cw', (R - L) + 'px');
-      t.el.style.setProperty('--ch', (B - T) + 'px');
-      t.rect = { w: R - L, h: B - T };
+      t.box = { L, T, W: R - L, H: B - T };
       t.tl.classList.toggle('bottom', y + h / 2 > H / 2 + 1); // lower tiles: progress line at the bottom
-      fitTile(t);
+      setTileBox(t, multi.zoom === t ? { L: 0, T: 0, W, H } : t.box);
     });
+  }
+  function setTileBox(t, b) {
+    Object.assign(t.el.style, { left: b.L + 'px', top: b.T + 'px', width: b.W + 'px', height: b.H + 'px' });
+    t.el.style.setProperty('--cw', b.W + 'px');
+    t.el.style.setProperty('--ch', b.H + 'px');
+    t.rect = { w: b.W, h: b.H };
+    fitTile(t);
+  }
+
+  // Double-tap: a tile zooms to fill the screen (until its video ends, or another double-tap)
+  function zoomTile(t, on) {
+    if (!t || !t.box || !st.multi) return;
+    if (on && multi.zoom && multi.zoom !== t) zoomTile(multi.zoom, false);
+    if (!on && multi.zoom !== t) return;
+    multi.zoom = on ? t : null;
+    const el = t.el;
+    clearTimeout(t.zoomTimer);
+    // smooth resize: the picture fills the tile while it grows, then settles at the exact size
+    el.classList.add('zooming', 'lift');
+    el.classList.toggle('zoomed', on);
+    const b = on ? { L: 0, T: 0, W: ui.grid.clientWidth, H: ui.grid.clientHeight } : t.box;
+    Object.assign(el.style, { left: b.L + 'px', top: b.T + 'px', width: b.W + 'px', height: b.H + 'px' });
+    t.rect = { w: b.W, h: b.H };
+    fitTile(t); // choose crop/whole-picture for the final size now, so nothing jumps at the end
+    t.zoomTimer = setTimeout(() => {
+      el.classList.remove('zooming');
+      if (!on) el.classList.remove('lift');
+      setTileBox(t, multi.zoom === t ? { L: 0, T: 0, W: ui.grid.clientWidth, H: ui.grid.clientHeight } : t.box);
+    }, 360);
+    if (on) {
+      if (multi.sel !== t.i) { multi.waitSound = false; selectTile(t.i); }
+      tPause(t); // a zoomed picture stays until you double-tap again
+    } else tResume(t);
   }
   // fill the tile (slight cropping) unless the picture's shape is far off; then show it whole
   function fitTile(t) {
@@ -2339,6 +2383,7 @@
     multi.tiles.forEach(clearTile);
     multi.tiles = [];
     multi.layout = null;
+    multi.zoom = null;
     ui.grid.textContent = '';
     tilePhGrid('Loading\u2026');
     const entries = await takeEntries(4, () => true, sc);
@@ -2370,13 +2415,14 @@
   function videoDone(t, gen) {
     if (gen !== t.gen || t.done) return;
     t.done = true;
+    if (multi.zoom === t) zoomTile(t, false);
     handOver(t);
-    if (sceneFinished()) { newScene(); return; }
+    if (sceneFinished() && !multi.zoom) { newScene(); return; } // (a zoomed picture holds the round)
     fillWithPicture(t); // keep the space busy until the round's other videos finish
   }
   function imageDone(t, gen) {
     if (gen !== t.gen) return;
-    if (sceneFinished()) { newScene(); return; } // a round of pictures only: move on
+    if (sceneFinished() && !multi.zoom) { newScene(); return; } // a round of pictures only: move on
     fillWithPicture(t);
   }
   async function fillWithPicture(t) {
@@ -2502,7 +2548,7 @@
 
   function tResume(t) {
     const T = t.timer;
-    if (!T || T.id || !T.left || t.userPaused) return;
+    if (!T || T.id || !T.left || t.userPaused || multi.zoom === t) return;
     T.deadline = Date.now() + T.left;
     T.id = setTimeout(() => { T.id = 0; T.left = 0; T.done(); }, T.left);
     t.tl.style.transition = 'none';
@@ -2943,6 +2989,7 @@
       }
       if (k === ' ' || k === 'MediaPlayPause') { handled(); pauseTile(multi.tiles[sl]); return; }
       if (k === 's' || k === 'MediaTrackNext' || k === 'MediaFastForward') { handled(); skipTile(multi.tiles[sl]); return; }
+      if (k === 'z') { handled(); const t = multi.tiles[sl]; if (t) zoomTile(t, multi.zoom !== t); return; }
     }
     if (k === 'l') { handled(); if (listen.on) stopListening(); else startListening(); return; }
     if (listen.on && (k === 'ArrowRight' || k === 'MediaTrackNext')) { handled(); listenSkip(1); return; }
