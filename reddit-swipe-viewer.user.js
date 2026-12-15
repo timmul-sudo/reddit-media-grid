@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Reddit Swipe Viewer
 // @namespace    reddit-swipe-viewer
-// @version      2.6.0
+// @version      2.7.0
 // @homepageURL  https://github.com/timmul-sudo/reddit-media-grid
 // @updateURL    https://timmul-sudo.github.io/reddit-media-grid/reddit-swipe-viewer.user.js
 // @downloadURL  https://timmul-sudo.github.io/reddit-media-grid/reddit-swipe-viewer.user.js
@@ -432,6 +432,10 @@
   .tile{position:absolute;overflow:hidden;background:#000}
   .tile .tl.bottom{top:auto;bottom:0}
   .tile.lift{z-index:3}
+  .tcard{position:absolute;inset:0;z-index:1;background:#000;pointer-events:none;transition:transform .42s cubic-bezier(.5,0,.75,.2),opacity .42s ease-in}
+  .tcard.fly-up{transform:translateY(-105%) rotate(-3deg);opacity:.85}
+  .tcard.fly-left{transform:translateX(-105%) rotate(-4deg);opacity:.85}
+  .tcard.fly-right{transform:translateX(105%) rotate(4deg);opacity:.85}
   .tile,.tile *{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
   .tile.zooming{transition:left .34s cubic-bezier(.2,.8,.2,1),top .34s cubic-bezier(.2,.8,.2,1),width .34s cubic-bezier(.2,.8,.2,1),height .34s cubic-bezier(.2,.8,.2,1)}
   .tile.zooming .m{width:100%!important;height:100%!important}
@@ -625,9 +629,11 @@
       const p = st.tap;
       if (!st.multi || !p) return;
       const dx = e.clientX - p.x, dy = e.clientY - p.y;
-      if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5 && p.tile) {
+      const across = Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5;
+      const up = dy < -50 && Math.abs(dy) > Math.abs(dx) * 1.5;
+      if ((across || up) && p.tile) {
         const t = multi.tiles[+p.tile.dataset.t];
-        if (t) { selectTile(t.i); skipTile(t); }
+        if (t) { clearTimeout(st.lpTimer); skipTile(t, up ? 'up' : dx < 0 ? 'left' : 'right'); }
         st.tap = null;
       }
     }, true);
@@ -2494,10 +2500,52 @@
       t.media.currentTime = 0; t.media.play().catch(() => {}); // nothing else to show: replay
     }
   }
-  function skipTile(t) {
+  // You skipped a tile (swipe up/left/right, or S): its post flies off that way and the
+  // next video that fits the space comes in (a picture only if no video is coming up).
+  function skipTile(t, dir) {
     if (!t) return;
-    toast('Skipped');
-    if (t.kind === 'video' && !t.done) videoDone(t, t.gen); else imageDone(t, t.gen);
+    if (multi.zoom === t) zoomTile(t, false);
+    flyAway(t, dir || 'up');
+    if (t.kind === 'video' && !t.done) { t.done = true; handOver(t); }
+    t.gen++; // cancels this tile's timers and pending loads
+    nextForSkip(t); // only this tile changes; the new video joins the current round
+  }
+  function flyAway(t, dir) {
+    const m = t.media;
+    if (!m) return;
+    if (m.tagName === 'VIDEO') { m._wantPlay = false; m.pause(); }
+    if (t.timer) { clearTimeout(t.timer.id); t.timer = null; }
+    clearTimeout(t.watch);
+    const card = el('div', 'tcard');
+    card.appendChild(m); // the last frame flies away
+    t.el.insertBefore(card, t.tl);
+    t.media = null;
+    requestAnimationFrame(() => requestAnimationFrame(() => card.classList.add('fly-' + dir)));
+    setTimeout(() => {
+      if (m.tagName === 'VIDEO') { releaseAudio(m); m.removeAttribute('src'); try { m.load(); } catch (e) { /* ignore */ } }
+      card.remove();
+    }, 460);
+  }
+  async function nextForSkip(t) {
+    const sc = multi.scene, gen = t.gen, rectA = t.rect.w / t.rect.h;
+    refillQueue(40);
+    const near = multi.queue.slice(0, 12);
+    const vids = near.filter(x => x.kind === 'video');
+    const pool = vids.length ? vids : near.filter(x => x.kind === 'image');
+    let e = null;
+    if (pool.length) {
+      await Promise.all(pool.slice(0, 6).map(ensureAspect));
+      if (sc !== multi.scene || gen !== t.gen) return;
+      const miss = x => Math.abs(Math.log((x.a || 1) / rectA));
+      e = pool.slice().sort((p, q) => miss(p) - miss(q))[0];
+      multi.queue.splice(multi.queue.indexOf(e), 1);
+    } else {
+      e = (await takeEntries(1, x => x.kind === 'video', sc, 40))[0] || (await takeEntries(1, () => true, sc, 40))[0];
+      if (e) await ensureAspect(e);
+    }
+    if (sc !== multi.scene || gen !== t.gen) return;
+    if (!e) { if (sceneFinished() && !multi.zoom) newScene(); return; }
+    showEntry(t, e);
   }
 
   const tileMuted = t => S.muted || multi.tiles[multi.sel] !== t;
