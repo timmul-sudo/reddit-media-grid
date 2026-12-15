@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Reddit Swipe Viewer
 // @namespace    reddit-swipe-viewer
-// @version      2.1.0
+// @version      2.2.0
 // @homepageURL  https://github.com/timmul-sudo/reddit-media-grid
 // @updateURL    https://timmul-sudo.github.io/reddit-media-grid/reddit-swipe-viewer.user.js
 // @downloadURL  https://timmul-sudo.github.io/reddit-media-grid/reddit-swipe-viewer.user.js
@@ -88,14 +88,17 @@
 
   // '@home' = your own home feed (posts from subreddits you've joined)
   const HOME = '@home';
+  // '@random' = a mix of 5 random communities you've joined (a new 5 each time it runs out)
+  const RANDOM = '@random';
   const cleanSub = s => {
     const t = (s || '').trim();
     if (/^(@?home( ?feed)?|front ?page|my feed)$/i.test(t)) return HOME;
+    if (/^@?random( ?mix)?$/i.test(t)) return RANDOM;
     return t.replace(/^https?:\/\/[^/]+/i, '').replace(/^\/?r\//i, '').replace(/\/.*$/, '').replace(/\s+/g, '');
   };
-  const validSub = s => s === HOME || /^[A-Za-z0-9_]+(\+[A-Za-z0-9_]+)*$/.test(s);
+  const validSub = s => s === HOME || s === RANDOM || /^[A-Za-z0-9_]+(\+[A-Za-z0-9_]+)*$/.test(s);
   const isHome = () => cleanSub(S.sub) === HOME;
-  const feedName = sub => (sub === HOME ? 'Home feed' : 'r/' + sub);
+  const feedName = sub => (sub === HOME ? 'Home feed' : sub === RANDOM ? 'Random mix' : 'r/' + sub);
   // 'Best' only exists on the home feed
   const sortFor = home => (!home && S.sort === 'best' ? 'hot' : S.sort);
 
@@ -104,7 +107,8 @@
 
   async function fetchPage(after) {
     const sub = cleanSub(S.sub);
-    const path = sub === HOME ? `/${sortFor(true)}` : `/r/${sub}/${sortFor(false)}`;
+    if (sub === RANDOM && !st.mix) st.mix = pickMix(await loadMySubs(false));
+    const path = sub === HOME ? `/${sortFor(true)}` : `/r/${sub === RANDOM ? st.mix.join('+') : sub}/${sortFor(false)}`;
     const qs = new URLSearchParams({ limit: '50', raw_json: '1' });
     if (after) qs.set('after', after);
     if (timed(S.sort)) qs.set('t', S.t);
@@ -389,6 +393,10 @@
   .chips{display:flex;flex-wrap:wrap;gap:7px}
   .chips button{border:1px solid #444;background:#272729;color:#ddd;border-radius:999px;padding:8px 13px;font:14px system-ui,sans-serif;cursor:pointer}
   .chips button.sel{background:#ff4500;border-color:#ff4500;color:#fff}
+  .sublist{max-height:190px;overflow-y:auto;padding:2px 0;margin-top:2px;-webkit-overflow-scrolling:touch}
+  .subfind{width:100%;margin:10px 0 6px;background:#272729;border:1px solid #3a3a3c;border-radius:10px;color:#fff;font:15px system-ui,sans-serif;padding:10px 12px;outline:0}
+  .submsg{color:#999;font-size:14px;margin-top:8px}
+  .root.tv .sublist{max-height:260px}
   .tg{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:9px 0;color:#ddd}
   .tg input{width:22px;height:22px;accent-color:#ff4500;flex:none}
   .actions{display:flex;gap:10px;margin-top:18px}
@@ -663,7 +671,7 @@
 
   function reset() {
     st.gen++;
-    Object.assign(st, { items: [], seen: new Set(), after: null, done: false, loading: false, active: -1, cur: null });
+    Object.assign(st, { items: [], seen: new Set(), after: null, done: false, loading: false, active: -1, cur: null, mix: null });
     [...scroller.children].forEach(unmount);
     scroller.textContent = '';
     scroller.scrollTop = 0;
@@ -695,7 +703,10 @@
           if (st.seen.has(it.id) || !passes(it)) continue;
           st.seen.add(it.id); addSlide(it); added++;
         }
-        if (!st.after) { st.done = true; break; }
+        if (!st.after) {
+          if (cleanSub(S.sub) === RANDOM) { st.mix = null; continue; } // random mix: pick 5 more communities
+          st.done = true; break;
+        }
       }
       if (!st.items.length) {
         status(st.done ? 'No matching images or videos in this listing.' : 'No matching media in the first few hundred posts.',
@@ -1782,6 +1793,60 @@
   /* ------------------------------------------------------------------ *
    * Settings sheet
    * ------------------------------------------------------------------ */
+  /* ------------------------------------------------------------------ *
+   * Communities you've joined (needs you logged in to Reddit in this browser)
+   * Saved for 6 hours; "Refresh" reloads it.
+   * ------------------------------------------------------------------ */
+  async function loadMySubs(force) {
+    if (!force && S.mySubs && S.mySubs.length && Date.now() - (S.mySubsAt || 0) < 6 * 3600e3) return S.mySubs;
+    const names = new Set();
+    let err = null;
+    try {
+      let after = '', pages = 0;
+      do {
+        const qs = `limit=100&raw_json=1${after ? '&after=' + after : ''}`;
+        let j;
+        if (ON_REDDIT) {
+          const r = await fetch(`${location.origin}/subreddits/mine/subscriber.json?${qs}`, { credentials: 'include' });
+          if (!r.ok) throw new Error('HTTP ' + r.status);
+          j = await r.json();
+        } else j = JSON.parse(await gmGet(`https://www.reddit.com/subreddits/mine/subscriber.json?${qs}`));
+        (j.data.children || []).forEach(c => { if (c.data && c.data.display_name) names.add(c.data.display_name); });
+        after = j.data.after;
+        pages++;
+      } while (after && pages < 20);
+    } catch (e) { err = e; }
+    if (!names.size) {
+      // backup: read the list from old.reddit.com's page
+      try {
+        let after = '', pages = 0;
+        do {
+          const html = await gmGet(`https://old.reddit.com/subreddits/mine/subscriber/?limit=100${after ? '&after=' + after : ''}`);
+          const doc = new DOMParser().parseFromString(H(html), 'text/html');
+          const things = [...doc.querySelectorAll('#siteTable > .thing')];
+          things.forEach(t => {
+            const a = t.querySelector('a.title');
+            const m = a && (a.getAttribute('href') || '').match(/\/r\/([A-Za-z0-9_]+)/);
+            if (m) names.add(m[1]);
+          });
+          const last = things[things.length - 1];
+          after = doc.querySelector('.next-button a') && last ? last.getAttribute('data-fullname') : null;
+          pages++;
+        } while (after && pages < 20);
+      } catch (e) { err = err || e; }
+    }
+    if (!names.size) throw new Error(err ? err.message : 'none found. Are you logged in to Reddit in this browser?');
+    S.mySubs = [...names].sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+    S.mySubsAt = Date.now();
+    save();
+    return S.mySubs;
+  }
+  function pickMix(list, n) {
+    const a = (list || []).slice();
+    for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
+    return a.slice(0, n || 5);
+  }
+
   function remember(sub) {
     S.recent = [sub, ...(S.recent || []).filter(x => x.toLowerCase() !== sub.toLowerCase())].slice(0, 8);
   }
@@ -1796,10 +1861,11 @@
     const prefix = el('b', null, 'r/');
     field.appendChild(prefix);
     const inp = document.createElement('input');
-    Object.assign(inp, { type: 'text', value: cleanSub(draft.sub) === HOME ? 'home' : cleanSub(draft.sub), placeholder: 'subreddit, e.g. aww or aww+pics' });
+    const shown = sub => (sub === HOME ? 'home' : sub === RANDOM ? 'random mix' : sub);
+    Object.assign(inp, { type: 'text', value: shown(cleanSub(draft.sub)), placeholder: 'subreddit, e.g. aww or aww+pics' });
     const onInput = () => {
       const home = cleanSub(inp.value) === HOME;
-      prefix.style.display = home ? 'none' : '';
+      prefix.style.display = home || cleanSub(inp.value) === RANDOM ? 'none' : '';
       if (bestBtn) bestBtn.style.display = home ? '' : 'none';
     };
     inp.addEventListener('input', onInput);
@@ -1816,10 +1882,51 @@
     const row = el('div', 'chips');
     [...picks, ...recents].forEach(r => {
       const b = el('button', null, feedName(r));
-      b.addEventListener('click', () => { inp.value = r === HOME ? 'home' : r; apply(); });
+      b.addEventListener('click', () => { inp.value = shown(r); apply(); });
       row.appendChild(b);
     });
     sh.appendChild(row);
+
+    // Your communities: random picks, search, and the full list
+    sh.appendChild(el('div', 'lbl', 'Your communities'));
+    const comm = el('div');
+    sh.appendChild(comm);
+    const renderComm = (list, msg) => {
+      comm.textContent = '';
+      const top = el('div', 'chips');
+      const rnd = el('button', null, '\ud83c\udfb2 Random sub');
+      rnd.addEventListener('click', () => { if (list.length) { inp.value = list[Math.floor(Math.random() * list.length)]; apply(); } });
+      const mix = el('button', null, '\ud83c\udfb2 Random mix');
+      mix.addEventListener('click', () => { inp.value = 'random mix'; apply(); });
+      const ref = el('button', null, '\u21bb Refresh list');
+      ref.addEventListener('click', () => {
+        renderComm([], 'Loading your communities\u2026');
+        loadMySubs(true).then(l => renderComm(l), e => renderComm([], "Couldn't load your communities: " + e.message));
+      });
+      if (list.length) top.append(rnd, mix);
+      top.append(ref);
+      comm.appendChild(top);
+      if (msg) { comm.appendChild(el('div', 'submsg', msg)); return; }
+      const find = document.createElement('input');
+      Object.assign(find, { type: 'text', className: 'subfind', placeholder: `Search your ${list.length} communities` });
+      find.setAttribute('autocapitalize', 'off'); find.spellcheck = false;
+      const box = el('div', 'chips sublist');
+      const draw = () => {
+        box.textContent = '';
+        const q = find.value.trim().toLowerCase();
+        list.filter(n => !q || n.toLowerCase().includes(q)).forEach(n => {
+          const b = el('button', null, 'r/' + n);
+          b.addEventListener('click', () => { inp.value = n; apply(); });
+          box.appendChild(b);
+        });
+      };
+      find.addEventListener('input', draw);
+      draw();
+      comm.append(find, box);
+    };
+    renderComm(S.mySubs || [], (S.mySubs || []).length ? null : 'Loading your communities\u2026');
+    loadMySubs(false).then(l => { if (sh.contains(comm)) renderComm(l); },
+      e => { if (sh.contains(comm) && !(S.mySubs || []).length) renderComm([], "Couldn't load your communities: " + e.message); });
 
     const group = (label, opts, key, onPick) => {
       const wrap = el('div');
