@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Reddit Swipe Viewer
 // @namespace    reddit-swipe-viewer
-// @version      2.7.1
+// @version      2.8.0
 // @homepageURL  https://github.com/timmul-sudo/reddit-media-grid
 // @updateURL    https://timmul-sudo.github.io/reddit-media-grid/reddit-swipe-viewer.user.js
 // @downloadURL  https://timmul-sudo.github.io/reddit-media-grid/reddit-swipe-viewer.user.js
@@ -303,6 +303,7 @@
     eye: '<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
     tune: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',
     play: '<path d="M8 5l11 7-11 7z" fill="currentColor"/>',
+    dice: '<rect x="4" y="4" width="16" height="16" rx="3"/><circle cx="8.5" cy="8.5" r="1.2" fill="currentColor"/><circle cx="15.5" cy="8.5" r="1.2" fill="currentColor"/><circle cx="12" cy="12" r="1.2" fill="currentColor"/><circle cx="8.5" cy="15.5" r="1.2" fill="currentColor"/><circle cx="15.5" cy="15.5" r="1.2" fill="currentColor"/>',
     listen: '<path d="M4 15v-3a8 8 0 0 1 16 0v3"/><rect x="3" y="14" width="4" height="6" rx="1"/><rect x="17" y="14" width="4" height="6" rx="1"/>',
     prev: '<path d="M19 5l-9 7 9 7z" fill="currentColor"/><path d="M6 5v14"/>',
     next: '<path d="M5 5l9 7-9 7z" fill="currentColor"/><path d="M18 5v14"/>',
@@ -527,6 +528,7 @@
         <button class="btn" data-a="dl" title="Download (D)">${svg('dl')}</button>
         <button class="btn" data-a="open" title="Open post">${svg('open')}</button>
         <button class="btn" data-a="auto" title="Autoplay (A)">${svg('auto')}</button>
+        <button class="btn" data-a="randsub" title="Random community from your list (X)">${svg('dice')}</button>
         <button class="btn" data-a="grid" title="4-up mode (G)">${svg('grid')}</button>
         <button class="btn" data-a="listen" title="Listen mode: sound only, works with the screen off (L)">${svg('listen')}</button>
         <button class="btn" data-a="clean" title="Hide buttons">${svg('eye')}</button>
@@ -543,6 +545,7 @@
         <button data-a="mute">${svg('sound')}<span>Sound</span></button>
         <button data-a="fs">${svg('fs')}<span>Full screen</span></button>
         <button data-a="grid">${svg('grid')}<span>4-up</span></button>
+        <button data-a="randsub">${svg('dice')}<span>Random sub</span></button>
         <button data-a="rotr">${svg('rotr')}<span>Rotate</span></button>
         <button data-a="fit">${svg('fit')}<span>Fit / fill</span></button>
         <button data-a="open">${svg('open')}<span>Open post</span></button>
@@ -1954,6 +1957,22 @@
     save();
     return S.mySubs;
   }
+  // Jump to a random community from your list (never the one you're on)
+  async function randomSub() {
+    let list;
+    try { list = await loadMySubs(false); } catch (e) { toast("Couldn't load your communities: " + e.message); return; }
+    const now = cleanSub(S.sub).toLowerCase();
+    const options = list.filter(n => n.toLowerCase() !== now);
+    if (!options.length) { toast('No other communities in your list'); return; }
+    const pick = options[Math.floor(Math.random() * options.length)];
+    S.sub = pick;
+    remember(pick);
+    save();
+    toast('\ud83c\udfb2 r/' + pick);
+    if (listen.on) { listen.gen++; reset(); playFrom(0, 1); } // keep listening, in the new community
+    else reset();
+  }
+
   function pickMix(list, n) {
     const a = (list || []).slice();
     for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
@@ -2161,6 +2180,7 @@
         case 'unlock': break; // the tap itself starts the sound
         case 'grid': if (st.multi) exitMulti(); else enterMulti(); break;
         case 'listen': if (listen.on) stopListening(); else startListening(); break;
+        case 'randsub': randomSub(); break;
         case 'l-prev': listenSkip(-1); break;
         case 'l-next': listenSkip(1); break;
         case 'l-toggle': if (listen.el) { if (listen.el.paused) listen.el.play().catch(() => {}); else listen.el.pause(); } break;
@@ -3112,6 +3132,7 @@
       if (k === 's' || k === 'MediaTrackNext' || k === 'MediaFastForward') { handled(); skipTile(multi.tiles[sl]); return; }
       if (k === 'z') { handled(); const t = multi.tiles[sl]; if (t) zoomTile(t, multi.zoom !== t); return; }
     }
+    if (k === 'x') { handled(); randomSub(); return; }
     if (k === 'l') { handled(); if (listen.on) stopListening(); else startListening(); return; }
     if (listen.on && (k === 'ArrowRight' || k === 'MediaTrackNext')) { handled(); listenSkip(1); return; }
     if (listen.on && (k === 'ArrowLeft' || k === 'MediaTrackPrevious')) { handled(); listenSkip(-1); return; }
