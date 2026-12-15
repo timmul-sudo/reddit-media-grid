@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Reddit Swipe Viewer
 // @namespace    reddit-swipe-viewer
-// @version      2.3.0
+// @version      2.4.0
 // @homepageURL  https://github.com/timmul-sudo/reddit-media-grid
 // @updateURL    https://timmul-sudo.github.io/reddit-media-grid/reddit-swipe-viewer.user.js
 // @downloadURL  https://timmul-sudo.github.io/reddit-media-grid/reddit-swipe-viewer.user.js
@@ -154,6 +154,7 @@
     const pimg = p.preview && p.preview.images && p.preview.images[0] && p.preview.images[0].source;
     return {
       pw: pimg && pimg.width, ph: pimg && pimg.height,
+      thumb: (pimg && pimg.url) || (/^https?:/.test(p0.thumbnail || '') ? p0.thumbnail : null),
       id: p0.id, title: p0.title || '', sub: p0.subreddit || '', author: p0.author || '',
       score: p0.score || 0, comments: p0.num_comments || 0, created: p0.created_utc || 0, nsfw: !!p0.over_18,
       permalink: /^https?:/.test(link) ? link : 'https://www.reddit.com' + link,
@@ -302,6 +303,9 @@
     eye: '<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
     tune: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',
     play: '<path d="M8 5l11 7-11 7z" fill="currentColor"/>',
+    listen: '<path d="M4 15v-3a8 8 0 0 1 16 0v3"/><rect x="3" y="14" width="4" height="6" rx="1"/><rect x="17" y="14" width="4" height="6" rx="1"/>',
+    prev: '<path d="M19 5l-9 7 9 7z" fill="currentColor"/><path d="M6 5v14"/>',
+    next: '<path d="M5 5l9 7-9 7z" fill="currentColor"/><path d="M18 5v14"/>',
     grid: '<rect x="4" y="4" width="7" height="7" rx="1"/><rect x="13" y="4" width="7" height="7" rx="1"/><rect x="4" y="13" width="7" height="7" rx="1"/><rect x="13" y="13" width="7" height="7" rx="1"/>',
     auto: '<circle cx="12" cy="12" r="9"/><path d="M10 8.5l5 3.5-5 3.5z" fill="currentColor"/>',
     pause: '<path d="M8 5v14M16 5v14"/>',
@@ -382,6 +386,21 @@
   .diag{position:absolute;left:8px;right:8px;top:60px;max-height:70%;overflow:auto;background:#000e;border:1px solid #fff4;border-radius:12px;padding:12px;z-index:7;display:none;font:11.5px/1.45 ui-monospace,Menlo,monospace;color:#eee;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;overflow-x:hidden;user-select:text}
   .diag.show{display:block}
   .diag button{float:right;color:#fff;background:#ff4500;border:0;border-radius:999px;padding:6px 12px;font:600 12px system-ui,sans-serif}
+  .listen{position:absolute;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:30px;background:#0b0b0c;z-index:4;text-align:center}
+  .root.listening .listen{display:flex}
+  .root.listening .scroller,.root.listening .grid,.root.listening .info,.root.listening .tline,.root.listening .rail{display:none!important}
+  .l-art{width:min(62vw,300px);aspect-ratio:1;border-radius:18px;background:#222 center/cover no-repeat;box-shadow:0 10px 40px #000a}
+  .l-sub{color:#ff6a33;font-weight:600;font-size:14px;margin-top:6px}
+  .l-title{font-size:18px;font-weight:700;max-width:520px;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+  .l-bar{width:min(80vw,420px);height:3px;background:#ffffff22;border-radius:2px;overflow:hidden}
+  .l-bar div{height:100%;width:0;background:#fff8}
+  .l-ctl{display:flex;gap:26px;align-items:center;margin-top:4px}
+  .l-ctl button{width:56px;height:56px;border-radius:50%;border:0;background:#ffffff1a;color:#fff;display:grid;place-items:center}
+  .l-ctl button svg{width:26px;height:26px}
+  .l-ctl .l-main{width:72px;height:72px;background:#ff4500}
+  .l-ctl .l-main svg{width:32px;height:32px}
+  .l-hint{color:#888;font-size:13px;max-width:300px}
+  .l-stop{margin-top:6px;color:#ddd;background:#ffffff1a;border:0;border-radius:999px;padding:10px 18px;font:600 14px system-ui,sans-serif}
   .sheet-wrap{position:absolute;inset:0;background:#0009;display:none;align-items:flex-end;justify-content:center;z-index:5}
   .sheet-wrap.show{display:flex}
   .sheet{width:100%;max-width:540px;max-height:92%;overflow:auto;background:#1a1a1b;border-radius:18px 18px 0 0;padding:18px 16px;padding-bottom:max(18px,env(safe-area-inset-bottom));user-select:text}
@@ -497,6 +516,7 @@
         <button class="btn" data-a="open" title="Open post">${svg('open')}</button>
         <button class="btn" data-a="auto" title="Autoplay (A)">${svg('auto')}</button>
         <button class="btn" data-a="grid" title="4-up mode (G)">${svg('grid')}</button>
+        <button class="btn" data-a="listen" title="Listen mode: sound only, works with the screen off (L)">${svg('listen')}</button>
         <button class="btn" data-a="clean" title="Hide buttons">${svg('eye')}</button>
       </div>
       <div class="info ui">
@@ -518,6 +538,19 @@
       </div>
       <button class="tapsound" data-a="unlock">${svg('sound')}<span>Tap for sound</span></button>
       <div class="diag"></div>
+      <div class="listen">
+        <div class="l-art"></div>
+        <div class="l-sub"></div>
+        <div class="l-title"></div>
+        <div class="l-bar"><div></div></div>
+        <div class="l-ctl">
+          <button data-a="l-prev" title="Previous">${svg('prev')}</button>
+          <button data-a="l-toggle" class="l-main" title="Play / pause">${svg('pause')}</button>
+          <button data-a="l-next" title="Next">${svg('next')}</button>
+        </div>
+        <div class="l-hint">You can turn the screen off. Skip from your lock screen or notifications.</div>
+        <button class="l-stop" data-a="l-stop">Back to the viewer</button>
+      </div>
       <div class="note"></div>
       <div class="toast"></div>
       <div class="sheet-wrap"><div class="sheet"></div></div>`);
@@ -659,6 +692,7 @@
     if (!st.open) return;
     st.open = false;
     stopAuto();
+    stopListening(true);
     exitMulti(true);
     if (fsEl()) exitFs();
     unlockLand();
@@ -1096,6 +1130,7 @@
       } else if (!(a._owner && !a.paused)) prime(a);
     });
     while (audioPool.length < 6) prime(newPlayer());
+    if (listen.on && listen.el && listen.el.paused && listen.el.getAttribute('src')) listen.el.play().catch(() => {});
     // videos that were muted because their sound was blocked: unmute during this tap
     if (root) root.querySelectorAll('video').forEach(v => {
       if (!v._blockedSound) return;
@@ -2058,6 +2093,11 @@
         case 'auto': setAutoplay(!S.autoplay); break;
         case 'unlock': break; // the tap itself starts the sound
         case 'grid': if (st.multi) exitMulti(); else enterMulti(); break;
+        case 'listen': if (listen.on) stopListening(); else startListening(); break;
+        case 'l-prev': listenSkip(-1); break;
+        case 'l-next': listenSkip(1); break;
+        case 'l-toggle': if (listen.el) { if (listen.el.paused) listen.el.play().catch(() => {}); else listen.el.pause(); } break;
+        case 'l-stop': stopListening(); break;
         case 'clean': root.classList.add('clean'); toast('Tap the screen to bring the buttons back'); break;
         case 'more': st.done = false; status(''); loadMore(); break;
         default: break;
@@ -2616,6 +2656,138 @@
   function hideDiag() { clearInterval(diagTimer); ui.diag.classList.remove('show'); }
 
   /* ------------------------------------------------------------------ *
+   * Listen mode: just the sound of each post with sound, one after another.
+   * One dedicated sound player (allowed once by the tap that starts it),
+   * no video behind it, so it keeps going with the screen off. The phone's
+   * lock screen / notification shows what's playing, with skip buttons.
+   * ------------------------------------------------------------------ */
+  const listen = { on: false, el: null, idx: -1, urls: [], ui: 0, gen: 0 };
+  const itemHasSound = it => it.media.some(m => (m.vreddit && m.hasAudio) || (m.rg && m.rgAudio !== false));
+
+  async function audioUrlsFor(it) {
+    const m = it.media.find(x => (x.vreddit && x.hasAudio) || (x.rg && x.rgAudio !== false));
+    if (!m) return [];
+    if (m.vreddit) {
+      let d = {};
+      try { d = await resolveDash(m); } catch (e) { /* use name guesses */ }
+      return [...new Set([d.audio, ...aGuesses(m.id)].filter(Boolean))];
+    }
+    const info = await redgifsInfo(m.rg); // RedGifs: the original file carries the sound
+    m.rgAudio = info.hasAudio;
+    return info.hasAudio ? [info.url] : [];
+  }
+
+  function startListening() {
+    if (listen.on) return;
+    if (st.multi) exitMulti(true);
+    listen.on = true;
+    root.classList.add('listening');
+    root.querySelector('[data-a="listen"]').classList.add('on');
+    stopAuto();
+    scroller.querySelectorAll('video').forEach(v => { v._wantPlay = false; v.pause(); });
+    if (!listen.el) {
+      const a = listen.el = new Audio();
+      a.preload = 'auto';
+      a.addEventListener('ended', () => listenSkip(1));
+      a.addEventListener('error', () => {
+        if (!listen.on || !a.getAttribute('src')) return;
+        if (++listen.ui < listen.urls.length) { a.src = listen.urls[listen.ui]; a.play().catch(() => {}); }
+        else listenSkip(1);
+      });
+      const icon = () => setHTML(root.querySelector('[data-a="l-toggle"]'), svg(a.paused ? 'play' : 'pause'));
+      a.addEventListener('play', icon);
+      a.addEventListener('pause', icon);
+      a.addEventListener('timeupdate', () => {
+        if (a.duration) root.querySelector('.l-bar div').style.width = (a.currentTime / a.duration) * 100 + '%';
+        if (navigator.mediaSession && navigator.mediaSession.setPositionState && isFinite(a.duration)) {
+          try { navigator.mediaSession.setPositionState({ duration: a.duration, position: Math.min(a.currentTime, a.duration), playbackRate: 1 }); } catch (e) { /* ignore */ }
+        }
+      });
+    }
+    // start the player during this tap, so the browser lets it keep playing later
+    listen.el.muted = false;
+    const p = listen.el.play();
+    if (p && p.catch) p.catch(() => {});
+    mediaSessionOn();
+    playFrom(Math.max(0, st.active), 1);
+  }
+
+  async function playFrom(i, dir) {
+    const g = ++listen.gen;
+    for (let guard = 0; guard < 80; guard++) {
+      if (i < 0) { i = 0; dir = 1; }
+      if (i >= st.items.length) {
+        if (st.done) { toast('End of feed'); return; }
+        await moreItems();
+        if (g !== listen.gen || !listen.on) return;
+        if (i >= st.items.length) { if (st.done) { toast('End of feed'); return; } continue; }
+      }
+      const it = st.items[i];
+      if (itemHasSound(it)) {
+        let urls = [];
+        try { urls = await audioUrlsFor(it); } catch (e) { urls = []; }
+        if (g !== listen.gen || !listen.on) return;
+        if (urls.length) {
+          listen.idx = i; listen.urls = urls; listen.ui = 0;
+          showNowPlaying(it);
+          listen.el.src = urls[0];
+          listen.el.play().catch(err => { if (err && err.name === 'NotAllowedError') soundBlocked(true); });
+          if (!st.done && i >= st.items.length - 5) loadMore();
+          return;
+        }
+      }
+      i += dir;
+    }
+  }
+  function listenSkip(dir) { if (listen.on) playFrom(listen.idx + dir, dir); }
+
+  function showNowPlaying(it) {
+    root.querySelector('.l-sub').textContent = 'r/' + it.sub;
+    root.querySelector('.l-title').textContent = it.title;
+    root.querySelector('.l-art').style.backgroundImage = it.thumb ? `url("${it.thumb.replace(/"/g, '%22')}")` : '';
+    root.querySelector('.l-bar div').style.width = '0';
+    if (navigator.mediaSession && typeof MediaMetadata !== 'undefined') {
+      try {
+        navigator.mediaSession.metadata = new MediaMetadata({
+          title: it.title, artist: 'r/' + it.sub, album: 'Swipe Viewer',
+          artwork: it.thumb ? [{ src: it.thumb, sizes: '512x512' }] : [],
+        });
+      } catch (e) { /* ignore */ }
+    }
+  }
+  function mediaSessionOn() {
+    const ms = navigator.mediaSession;
+    if (!ms) return;
+    const h = (action, fn) => { try { ms.setActionHandler(action, fn); } catch (e) { /* not supported */ } };
+    h('play', () => listen.el.play().catch(() => {}));
+    h('pause', () => listen.el.pause());
+    h('nexttrack', () => listenSkip(1));
+    h('previoustrack', () => listenSkip(-1));
+    h('stop', () => stopListening());
+    h('seekto', d => { if (d && isFinite(d.seekTime)) listen.el.currentTime = d.seekTime; });
+  }
+  function stopListening(quiet) {
+    if (!listen.on) return;
+    listen.on = false;
+    listen.gen++;
+    if (listen.el) { listen.el.pause(); listen.el.removeAttribute('src'); try { listen.el.load(); } catch (e) { /* ignore */ } }
+    root.classList.remove('listening');
+    root.querySelector('[data-a="listen"]').classList.remove('on');
+    const ms = navigator.mediaSession;
+    if (ms) {
+      try { ms.metadata = null; } catch (e) { /* ignore */ }
+      ['play', 'pause', 'nexttrack', 'previoustrack', 'stop', 'seekto'].forEach(a => { try { ms.setActionHandler(a, null); } catch (e) { /* ignore */ } });
+    }
+    if (quiet) return;
+    // back to the viewer at the post that was playing
+    const i = listen.idx;
+    st.active = -1;
+    requestAnimationFrame(() => {
+      if (i >= 0 && st.items[i]) { scroller.scrollTop = i * scroller.clientHeight; setActive(i); }
+    });
+  }
+
+  /* ------------------------------------------------------------------ *
    * TV mode: remote control
    * ------------------------------------------------------------------ */
   function applyTv(announce) {
@@ -2772,6 +2944,10 @@
       if (k === ' ' || k === 'MediaPlayPause') { handled(); pauseTile(multi.tiles[sl]); return; }
       if (k === 's' || k === 'MediaTrackNext' || k === 'MediaFastForward') { handled(); skipTile(multi.tiles[sl]); return; }
     }
+    if (k === 'l') { handled(); if (listen.on) stopListening(); else startListening(); return; }
+    if (listen.on && (k === 'ArrowRight' || k === 'MediaTrackNext')) { handled(); listenSkip(1); return; }
+    if (listen.on && (k === 'ArrowLeft' || k === 'MediaTrackPrevious')) { handled(); listenSkip(-1); return; }
+    if (listen.on && (k === ' ' || k === 'MediaPlayPause')) { handled(); if (listen.el.paused) listen.el.play().catch(() => {}); else listen.el.pause(); return; }
     if (k === 'g') { handled(); if (st.multi) exitMulti(); else enterMulti(); return; }
     if (k === 'ArrowDown' || k === 'j' || k === 'PageDown' || k === 'MediaTrackNext' || k === 'ChannelDown') { handled(); goTo(st.active + 1); }
     else if (k === 'ArrowUp' || k === 'k' || k === 'PageUp' || k === 'MediaTrackPrevious' || k === 'ChannelUp') { handled(); goTo(st.active - 1); }
