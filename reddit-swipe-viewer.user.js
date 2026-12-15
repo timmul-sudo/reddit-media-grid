@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Reddit Swipe Viewer
 // @namespace    reddit-swipe-viewer
-// @version      2.8.0
+// @version      2.9.0
 // @homepageURL  https://github.com/timmul-sudo/reddit-media-grid
 // @updateURL    https://timmul-sudo.github.io/reddit-media-grid/reddit-swipe-viewer.user.js
 // @downloadURL  https://timmul-sudo.github.io/reddit-media-grid/reddit-swipe-viewer.user.js
@@ -35,7 +35,7 @@
    * ------------------------------------------------------------------ */
   const DEFAULTS = {
     sub: '', sort: 'new', t: 'week', filter: 'all',
-    muted: false, fit: 'contain', autoplay: false, slideSecs: 5, autoRotate: false, hideNsfw: false, autoOpenApp: true, tv: 'auto', soundFollow: true,
+    muted: false, fit: 'contain', autoplay: true, startMulti: true, slideSecs: 5, autoRotate: false, hideNsfw: false, autoOpenApp: true, tv: 'auto', soundFollow: true,
     recent: [],
   };
   const S = Object.assign({}, DEFAULTS);
@@ -43,6 +43,7 @@
   if (S.autoAdvance) { S.autoplay = true; delete S.autoAdvance; } // from v1.0.x
   const save = () => { try { GM_setValue('rsv_settings', JSON.stringify(S)); } catch (e) { /* ignore */ } };
   if (!S.soundOn2) { S.muted = false; S.soundOn2 = true; save(); }  // sound used to start off by default
+  if (!S.defaults3) { S.autoplay = true; S.startMulti = true; S.defaults3 = true; save(); } // new defaults: autoplay on, open in 4-up
   let rotation = 0; // manual rotation, applies to everything until changed
 
   const SORTS = [['best', 'Best'], ['hot', 'Hot'], ['new', 'New'], ['rising', 'Rising'], ['top', 'Top'], ['controversial', 'Controversial']];
@@ -699,8 +700,11 @@
     // on the Reddit front page, swipe your home feed (but an app launch keeps the last feed)
     const onHome = ON_REDDIT && /^\/(best|hot|new|top|rising)?\/?$/i.test(location.pathname);
     const fromUrl = (m && m[1]) || (onHome && (!auto || /^#swipe\b/i.test(location.hash)) ? HOME : null);
+    // open in 4-up (split) mode if that's the setting (not in sound-only mode, which is one at a time)
+    st.wantMulti = !!S.startMulti && S.filter !== 'sound';
     if (fromUrl && fromUrl.toLowerCase() !== cleanSub(S.sub).toLowerCase()) { S.sub = fromUrl; remember(fromUrl); save(); reset(); }
     else if (!st.items.length) { if (validSub(cleanSub(S.sub))) reset(); else showSheet(true); }
+    else if (st.wantMulti) { st.wantMulti = false; enterMulti(); }
     else { const s = scroller.children[st.active]; if (s) activate(s); }
   }
 
@@ -805,7 +809,9 @@
         status('');
         if (st.done && st.active === st.items.length - 1) toast('End of feed');
       }
-      if (st.active < 0 && st.items.length) setActive(0);
+      if (st.active < 0 && st.items.length && !st.multi) {
+        if (st.wantMulti) { st.wantMulti = false; enterMulti(); } else setActive(0);
+      }
       if (st.wantNext && added) { const sw = st.wantNext === 'swipe'; st.wantNext = false; setTimeout(() => goTo(st.active + 1, sw), 50); }
       else if (st.wantNext && st.done) { st.wantNext = false; toast('End of feed'); }
     } catch (e) {
@@ -2100,6 +2106,7 @@
     toggle('autoRotate', 'Turn landscape media sideways to fill a portrait screen');
     toggle('hideNsfw', 'Hide NSFW posts');
     toggle('soundFollow', '4-up: when a video with sound ends, move the sound to the newest tile with sound');
+    toggle('startMulti', 'Open in 4-up (split) mode');
     toggle('autoOpenApp', 'Open the viewer straight away when Reddit is launched as an app');
     {
       const b = el('button', null, 'Sound check (for troubleshooting)');
