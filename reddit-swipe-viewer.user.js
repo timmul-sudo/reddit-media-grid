@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Reddit Swipe Viewer
 // @namespace    reddit-swipe-viewer
-// @version      2.7.0
+// @version      2.7.1
 // @homepageURL  https://github.com/timmul-sudo/reddit-media-grid
 // @updateURL    https://timmul-sudo.github.io/reddit-media-grid/reddit-swipe-viewer.user.js
 // @downloadURL  https://timmul-sudo.github.io/reddit-media-grid/reddit-swipe-viewer.user.js
@@ -623,19 +623,27 @@
       }, 450);
     }, true);
     root.addEventListener('pointerup', () => clearTimeout(st.lpTimer), true);
+    // 4-up swipes also through touch events: some browsers (Firefox) cancel pointer events mid-swipe
+    root.addEventListener('touchstart', e => {
+      const tl = st.multi && e.touches.length === 1 && e.target.closest && e.target.closest('.tile');
+      st.tswipe = tl ? { x: e.touches[0].clientX, y: e.touches[0].clientY, tile: tl } : null;
+    }, { capture: true, passive: true });
+    // stop the browser's own gestures (pull-to-refresh etc.) from swallowing tile swipes
+    root.addEventListener('touchmove', e => { if (st.multi && st.tswipe) e.preventDefault(); }, { capture: true, passive: false });
+    root.addEventListener('touchend', e => {
+      const s0 = st.tswipe;
+      st.tswipe = null;
+      if (!s0 || !st.multi || !e.changedTouches.length) return;
+      const c = e.changedTouches[0];
+      if (tileSwipe(s0.tile, c.clientX - s0.x, c.clientY - s0.y)) st.tap = null;
+    }, { capture: true, passive: true });
     root.addEventListener('contextmenu', e => { if (e.target.closest && e.target.closest('.tile')) e.preventDefault(); }, true);
     // 4-up: swipe sideways on a tile to skip it
     root.addEventListener('pointerup', e => {
       const p = st.tap;
       if (!st.multi || !p) return;
       const dx = e.clientX - p.x, dy = e.clientY - p.y;
-      const across = Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5;
-      const up = dy < -50 && Math.abs(dy) > Math.abs(dx) * 1.5;
-      if ((across || up) && p.tile) {
-        const t = multi.tiles[+p.tile.dataset.t];
-        if (t) { clearTimeout(st.lpTimer); skipTile(t, up ? 'up' : dx < 0 ? 'left' : 'right'); }
-        st.tap = null;
-      }
+      if (p.tile && tileSwipe(p.tile, dx, dy)) st.tap = null;
     }, true);
     ui.sheetWrap.addEventListener('click', e => { if (e.target === ui.sheetWrap && st.items.length) hideSheet(); });
     ui.range.addEventListener('input', () => {
@@ -2166,6 +2174,7 @@
     const tileEl = e.target.closest('.tile');
     if (tileEl && st.multi) {
       if (st.tap && st.tap.long) { st.tap = null; return; } // that was a long press (zoom), not a tap
+      if (Date.now() - (st.lastSwipe || 0) < 500) return; // that was a swipe, not a tap
       if (!isRealTap()) return;
       if (st.tapWasHidden) { root.classList.remove('clean'); poke(); return; }
       const t = multi.tiles[+tileEl.dataset.t];
@@ -2500,6 +2509,20 @@
       t.media.currentTime = 0; t.media.play().catch(() => {}); // nothing else to show: replay
     }
   }
+  // A swipe on a tile (from pointer or touch events; whichever arrives first counts)
+  function tileSwipe(tileEl, dx, dy) {
+    const across = Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5;
+    const up = dy < -50 && Math.abs(dy) > Math.abs(dx) * 1.5;
+    if (!across && !up) return false;
+    if (Date.now() - (st.lastSwipe || 0) < 450) return true; // already handled this swipe
+    const t = multi.tiles[+tileEl.dataset.t];
+    if (!t) return false;
+    st.lastSwipe = Date.now();
+    clearTimeout(st.lpTimer);
+    skipTile(t, up ? 'up' : dx < 0 ? 'left' : 'right');
+    return true;
+  }
+
   // You skipped a tile (swipe up/left/right, or S): its post flies off that way and the
   // next video that fits the space comes in (a picture only if no video is coming up).
   function skipTile(t, dir) {
