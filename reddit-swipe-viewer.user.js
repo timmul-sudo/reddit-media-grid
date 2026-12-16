@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Reddit Swipe Viewer
 // @namespace    reddit-swipe-viewer
-// @version      2.13.0
+// @version      2.14.0
 // @homepageURL  https://github.com/timmul-sudo/reddit-media-grid
 // @updateURL    https://timmul-sudo.github.io/reddit-media-grid/reddit-swipe-viewer.user.js
 // @downloadURL  https://timmul-sudo.github.io/reddit-media-grid/reddit-swipe-viewer.user.js
@@ -456,6 +456,9 @@
   .root.multi .grid{display:block}
   .root.multi .scroller,.root.multi .info,.root.multi .tline{display:none}
   .tile{position:absolute;overflow:hidden;background:#000}
+  .ghost{position:absolute;inset:0;z-index:3;pointer-events:none;transition:opacity .45s ease}
+  .ghost.out{opacity:0}
+  .ghost .cap,.ghost .tl,.ghost .snd{display:none}
   .tile .tl.bottom{top:auto;bottom:0}
   .tile.lift{z-index:3}
   .tcard{position:absolute;inset:0;z-index:1;background:#000;pointer-events:none;transition:transform .42s cubic-bezier(.5,0,.75,.2),opacity .42s ease-in}
@@ -897,7 +900,7 @@
     updateFeedLabel(); updateInfo();
     loadMore();
     if (st.multi && S.filter === 'sound') exitMulti(true); // sound-only is one at a time
-    if (st.multi) { multi.next = 0; multi.queue = []; newScene(); }
+    if (st.multi) { multi.next = 0; multi.queue = []; cancelPrep(); newScene(); }
   }
 
   function passes(it) {
@@ -2471,7 +2474,7 @@
    * Tiles without a running video show pictures that best fit their space
    * until the round's last video ends; then the next round is laid out.
    * ------------------------------------------------------------------ */
-  const multi = { tiles: [], sel: 0, next: 0, queue: [], scene: 0, layout: null };
+  const multi = { tiles: [], sel: 0, next: 0, queue: [], scene: 0, layout: null, prep: null, prepTok: 0, ghosts: [] };
 
   function enterMulti() {
     if (S.filter === 'sound') { toast('Sound-only shows one video at a time. Switch "Show" in the feed settings to use 4-up'); return; }
@@ -2484,6 +2487,7 @@
     root.classList.add('multi');
     multi.next = Math.max(0, st.active);
     multi.queue = [];
+    cancelPrep();
     multi.sel = 0;
     multi.tiles = [];
     ui.grid.textContent = '';
@@ -2496,6 +2500,8 @@
   function exitMulti(quiet) {
     if (!st.multi) return;
     multi.scene++; // cancels anything still being prepared
+    cancelPrep();
+    killGhosts();
     multi.zoom = null;
     const t = multi.tiles[multi.sel];
     const idx = Math.max(0, t && t.item ? st.items.indexOf(t.item) : st.active);
@@ -2646,7 +2652,7 @@
       for (let i = 0; i < multi.queue.length && got.length < n;) {
         if (pred(multi.queue[i])) got.push(multi.queue.splice(i, 1)[0]); else i++;
       }
-      if (got.length >= n || sc !== multi.scene || !st.multi) break;
+      if (got.length >= n || (typeof sc === 'function' ? !sc() : sc !== multi.scene) || !st.multi) break;
       if (multi.next < st.items.length) continue;
       if (!st.done) { await moreItems(); continue; }
       // feed finished: start again from the top
@@ -2697,18 +2703,19 @@
   /* ---- rounds ---- */
   async function newScene() {
     const sc = ++multi.scene;
-    multi.tiles.forEach(clearTile);
+    const old = multi.tiles;
     multi.tiles = [];
     multi.layout = null;
     multi.zoom = null;
-    ui.grid.textContent = '';
-    tilePhGrid('Loading\u2026');
-    const entries = await takeEntries(4, () => true, sc);
-    if (sc !== multi.scene || !st.multi) return;
-    if (!entries.length) { tilePhGrid('End of feed'); return; }
-    await Promise.all(entries.map(ensureAspect));
-    if (sc !== multi.scene || !st.multi) return;
-    ui.grid.textContent = '';
+    // keep the finished round on screen (frozen and silent) until the next one has loaded underneath
+    const showing = old.filter(t => t.media && t.media.tagName !== 'IFRAME');
+    old.filter(t => !showing.includes(t)).forEach(t => { clearTile(t); t.el.remove(); });
+    const ghost = showing.length ? freezeRound(showing) : null;
+    if (!ghost) tilePhGrid('Loading\u2026');
+    const entries = await takePrepared(sc);
+    if (sc !== multi.scene || !st.multi) { if (ghost) killGhost(ghost); return; }
+    if (!entries.length) { if (ghost) killGhost(ghost); tilePhGrid('End of feed'); return; }
+    [...ui.grid.children].forEach(c => { if (!c.classList.contains('ghost')) c.remove(); });
     multi.tiles = entries.map((e, i) => {
       const t = makeTile(i);
       t.slotAspect = e.a;
@@ -2722,6 +2729,82 @@
     multi.waitSound = !!S.soundFollow;
     selectTile(big.i);
     multi.tiles.forEach(t => showEntry(t, t.entry));
+    if (ghost) revealWhenReady(ghost, multi.tiles);
+    prepareNext();
+  }
+  // the old round's tiles move into an overlay: timers stopped, sound off, last frame kept
+  function freezeRound(tiles) {
+    const g = el('div', 'ghost');
+    tiles.forEach(t => {
+      t.gen++;
+      if (t.timer) { clearTimeout(t.timer.id); t.timer = null; }
+      clearTimeout(t.watch);
+      const e = t.media;
+      if (e && e.tagName === 'VIDEO') { e._wantPlay = false; e.pause(); releaseAudio(e); }
+      t.el.querySelectorAll('iframe').forEach(f => f.remove());
+      t.el.classList.remove('sel', 'zoomed', 'zooming', 'lift');
+      g.appendChild(t.el);
+    });
+    ui.grid.appendChild(g);
+    multi.ghosts.push(g);
+    return g;
+  }
+  function killGhost(g) {
+    multi.ghosts = multi.ghosts.filter(x => x !== g);
+    g.querySelectorAll('video').forEach(v => {
+      v.pause();
+      v.removeAttribute('src');
+      try { v.load(); } catch (er) { /* ignore */ }
+    });
+    g.querySelectorAll('img, video').forEach(m => { if (m.src && m.src.startsWith('blob:')) URL.revokeObjectURL(m.src); });
+    g.remove();
+  }
+  function killGhosts() { multi.ghosts.slice().forEach(killGhost); }
+  // fade the old round away once the new tiles have something to show (or after 2.5s at most)
+  function revealWhenReady(g, tiles) {
+    const ready = t => new Promise(res => {
+      const e = t.media;
+      if (!e) return res();
+      if (e.tagName === 'IMG') {
+        if (e.complete && e.naturalWidth) return res();
+        e.addEventListener('load', res, { once: true });
+        e.addEventListener('error', res, { once: true });
+      } else if (e.tagName === 'VIDEO') {
+        if (e.readyState >= 2) return res();
+        e.addEventListener('loadeddata', res, { once: true });
+        e.addEventListener('rsvfail', res, { once: true });
+      } else res();
+    });
+    Promise.race([Promise.all(tiles.map(ready)), new Promise(r => setTimeout(r, 2500))]).then(() => {
+      g.classList.add('out');
+      setTimeout(() => killGhost(g), 500);
+    });
+  }
+  // pick (and size up) the next round in the background while this one plays
+  function cancelPrep() { multi.prepTok++; multi.prep = null; }
+  function prepareNext() {
+    const tok = ++multi.prepTok;
+    multi.prep = null;
+    setTimeout(() => {
+      if (tok !== multi.prepTok || !st.multi) return;
+      const alive = () => tok === multi.prepTok && st.multi;
+      multi.prep = (async () => {
+        const got = await takeEntries(4, () => true, alive);
+        await Promise.all(got.map(ensureAspect));
+        // warm up the pictures so they appear straight away
+        got.forEach(e => { if (e.kind === 'image' && e.m.src) { const im = new Image(); im.referrerPolicy = 'no-referrer'; im.src = e.m.src; } });
+        return got;
+      })().catch(() => []);
+    }, 1500);
+  }
+  async function takePrepared(sc) {
+    const p = multi.prep;
+    let got = p ? await p : [];
+    cancelPrep();
+    if (sc !== multi.scene || !st.multi) return [];
+    if (got.length < 4) got = got.concat(await takeEntries(4 - got.length, () => true, sc));
+    await Promise.all(got.map(ensureAspect));
+    return got;
   }
   function tilePhGrid(text) {
     ui.grid.textContent = '';
