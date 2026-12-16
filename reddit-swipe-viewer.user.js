@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Reddit Swipe Viewer
 // @namespace    reddit-swipe-viewer
-// @version      2.10.0
+// @version      2.11.0
 // @homepageURL  https://github.com/timmul-sudo/reddit-media-grid
 // @updateURL    https://timmul-sudo.github.io/reddit-media-grid/reddit-swipe-viewer.user.js
 // @downloadURL  https://timmul-sudo.github.io/reddit-media-grid/reddit-swipe-viewer.user.js
@@ -311,6 +311,7 @@
     grid: '<rect x="4" y="4" width="7" height="7" rx="1"/><rect x="13" y="4" width="7" height="7" rx="1"/><rect x="4" y="13" width="7" height="7" rx="1"/><rect x="13" y="13" width="7" height="7" rx="1"/>',
     auto: '<circle cx="12" cy="12" r="9"/><path d="M10 8.5l5 3.5-5 3.5z" fill="currentColor"/>',
     pause: '<path d="M8 5v14M16 5v14"/>',
+    dots: '<circle cx="5" cy="12" r="1.6" fill="currentColor"/><circle cx="12" cy="12" r="1.6" fill="currentColor"/><circle cx="19" cy="12" r="1.6" fill="currentColor"/>',
   };
   const svg = k => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICONS[k]}</svg>`;
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
@@ -359,7 +360,18 @@
   .chip span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .chip svg{width:18px;height:18px;flex:none}
   .rail{position:absolute;right:8px;top:72px;bottom:150px;display:flex;flex-direction:column;flex-wrap:wrap-reverse;justify-content:flex-end;align-content:flex-start;gap:10px;pointer-events:none}
-  .rail .btn{pointer-events:auto}
+  .rail .btn{pointer-events:auto;width:42px;height:42px;background:#d11a2aa6}
+  .rail .btn svg{width:20px;height:20px}
+  .rail .btn.on{background:#e8202f;box-shadow:0 0 0 2px #fff}
+  .rail{transition:opacity .4s}
+  .root.dim .rail{opacity:.3}
+  .tray{position:absolute;left:8px;right:60px;bottom:max(16px,env(safe-area-inset-bottom));display:none;grid-template-columns:repeat(4,1fr);gap:6px;padding:12px 8px;border-radius:20px;background:#161617f0;box-shadow:0 8px 30px #000a;z-index:8;max-width:480px;margin:0 auto}
+  .tray.show{display:grid}
+  .tb{display:flex;flex-direction:column;align-items:center;gap:6px;border:0;background:none;color:#ddd;font:12px system-ui,sans-serif;padding:6px 2px;border-radius:12px;cursor:pointer;-webkit-touch-callout:none;user-select:none}
+  .tb svg{width:24px;height:24px;padding:10px;border-radius:50%;background:#d11a2a99;box-sizing:content-box}
+  .tb.on svg{background:#e8202f;box-shadow:0 0 0 2px #fff}
+  .tb:active{background:#ffffff10}
+  .root.tv .tray{display:none!important}
   .info{position:absolute;left:0;right:0;bottom:0;padding:40px 64px 14px 14px;padding-bottom:max(14px,env(safe-area-inset-bottom));background:linear-gradient(#0000,#000c);pointer-events:none}
   .meta{opacity:.8;font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .title{font-size:15px;font-weight:600;margin:4px 0;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;text-shadow:0 1px 2px #000}
@@ -494,7 +506,7 @@
   .root.tv .tg:focus-within{outline:4px solid #fff;outline-offset:2px;border-radius:10px}
   @media (max-height:520px){
     .btn{width:38px;height:38px}.btn svg{width:19px;height:19px}
-    .rail{top:58px;bottom:96px;gap:6px}
+    .rail{top:58px;bottom:96px;gap:6px}.rail .btn{width:38px;height:38px}
     .info{padding-top:24px}.title{-webkit-line-clamp:1}
     iframe.emb{top:52px;height:calc(100% - 150px)}
   }`;
@@ -526,21 +538,23 @@
         <button class="btn" data-a="close" title="Close (Esc)">${svg('close')}</button>
         <button class="chip" data-a="settings" title="Subreddit &amp; sort"><span class="feed"></span>${svg('tune')}</button>
         <span class="sp"></span>
-        <button class="btn" data-a="fs" title="Full screen (F)">${svg('fs')}</button>
       </div>
       <div class="rail ui">
-        <button class="btn" data-a="rotl" title="Rotate left">${svg('rotl')}</button>
-        <button class="btn" data-a="rotr" title="Rotate right (R)">${svg('rotr')}</button>
-        <button class="btn" data-a="land" title="Lock to landscape">${svg('land')}</button>
-        <button class="btn" data-a="fit" title="Fit / fill screen">${svg('fit')}</button>
+        <button class="btn" data-a="fs" title="Full screen (F)">${svg('fs')}</button>
         <button class="btn" data-a="mute" title="Sound (M)">${svg('muted')}</button>
-        <button class="btn" data-a="dl" title="Download (D)">${svg('dl')}</button>
-        <button class="btn" data-a="open" title="Open post">${svg('open')}</button>
         <button class="btn" data-a="auto" title="Autoplay (A)">${svg('auto')}</button>
-        <button class="btn" data-a="randsub" title="Random community from your list (X)">${svg('dice')}</button>
         <button class="btn" data-a="grid" title="4-up mode (G)">${svg('grid')}</button>
-        <button class="btn" data-a="listen" title="Listen mode: sound only, works with the screen off (L)">${svg('listen')}</button>
-        <button class="btn" data-a="clean" title="Hide buttons">${svg('eye')}</button>
+        <button class="btn" data-a="randsub" title="Random community from your list (X)">${svg('dice')}</button>
+        <button class="btn" data-a="menu" title="More">${svg('dots')}</button>
+      </div>
+      <div class="tray">
+        <button class="tb" data-a="rotr" title="Tap: rotate right \u00b7 hold: rotate left">${svg('rotr')}<span>Rotate</span></button>
+        <button class="tb" data-a="land" title="Lock to landscape">${svg('land')}<span>Landscape</span></button>
+        <button class="tb" data-a="fit" title="Fit / fill screen">${svg('fit')}<span>Fit / fill</span></button>
+        <button class="tb" data-a="dl" title="Download (D)">${svg('dl')}<span>Download</span></button>
+        <button class="tb" data-a="open" title="Open post">${svg('open')}<span>Open post</span></button>
+        <button class="tb" data-a="listen" title="Listen mode: sound only, works with the screen off (L)">${svg('listen')}<span>Listen</span></button>
+        <button class="tb" data-a="clean" title="Hide buttons">${svg('eye')}<span>Hide buttons</span></button>
       </div>
       <div class="info ui">
         <div class="meta"></div><div class="title"></div><div class="stats"></div>
@@ -587,7 +601,7 @@
     ui = {
       feed: q('.feed'), meta: q('.meta'), title: q('.title'), stats: q('.stats'), bar: q('.bar'), range: q('.bar input'),
       t0: q('.t0'), t1: q('.t1'), status: q('.status'), toast: q('.toast'), sheetWrap: q('.sheet-wrap'), sheet: q('.sheet'),
-      flash: q('.flash'), fs: q('[data-a="fs"]'), auto: q('[data-a="auto"]'), tbar: q('.tline div'), note: q('.note'), tvbar: q('.tvbar'), grid: q('.grid'), tapsound: q('.tapsound'), loginbar: q('.loginbar'), diag: q('.diag'), mute: q('[data-a="mute"]'), land: q('[data-a="land"]'), fit: q('[data-a="fit"]'),
+      flash: q('.flash'), tray: q('.tray'), menu: q('[data-a="menu"]'), fs: q('[data-a="fs"]'), auto: q('[data-a="auto"]'), tbar: q('.tline div'), note: q('.note'), tvbar: q('.tvbar'), grid: q('.grid'), tapsound: q('.tapsound'), loginbar: q('.loginbar'), diag: q('.diag'), mute: q('[data-a="mute"]'), land: q('[data-a="land"]'), fit: q('[data-a="fit"]'),
     };
 
     nearObs = new IntersectionObserver(es => es.forEach(e => (e.isIntersecting ? mount(e.target) : unmount(e.target))),
@@ -636,6 +650,18 @@
       }, 450);
     }, true);
     root.addEventListener('pointerup', () => clearTimeout(st.lpTimer), true);
+    // More tray: hold Rotate to turn left instead of right
+    {
+      const rb = ui.tray.querySelector('[data-a="rotr"]');
+      let rt = null;
+      rb.addEventListener('pointerdown', () => {
+        st.rotHeld = false;
+        clearTimeout(rt);
+        rt = setTimeout(() => { st.rotHeld = true; rotate(-90); try { if (navigator.vibrate) navigator.vibrate(12); } catch (er) { /* ignore */ } }, 450);
+      });
+      ['pointerup', 'pointercancel', 'pointerleave'].forEach(ev => rb.addEventListener(ev, () => clearTimeout(rt)));
+      rb.addEventListener('contextmenu', e => e.preventDefault());
+    }
     // 4-up swipes also through touch events: some browsers (Firefox) cancel pointer events mid-swipe
     root.addEventListener('touchstart', e => {
       const tl = st.multi && e.touches.length === 1 && e.target.closest && e.target.closest('.tile');
@@ -841,6 +867,7 @@
     scroller.querySelectorAll('.cell').forEach(c => c._m && c._m.type === 'embed' && embedOff(c, c._m));
     host.style.display = 'none';
     if (ui.loginbar) ui.loginbar.classList.remove('show');
+    if (ui.tray) { ui.tray.classList.remove('show'); ui.menu.classList.remove('on'); }
     document.documentElement.style.overflow = prevOverflow;
     if (!fromPop && history.state && history.state.rsv) { try { history.back(); } catch (e) { /* ignore */ } }
   }
@@ -1695,10 +1722,14 @@
   }
 
   // In full screen, buttons fade out after 3s without touches
+  let dimTimer;
   function poke() {
-    root.classList.remove('idle');
+    root.classList.remove('idle', 'dim');
     clearTimeout(idleTimer);
-    if ((fsEl() || root.classList.contains('tv')) && !ui.sheetWrap.classList.contains('show') && !tvBarOpen()) {
+    clearTimeout(dimTimer);
+    // 4-up: the side buttons sit over the tiles, so they go faint after a few seconds (a tap brings them back)
+    if (st.multi && !trayOpen()) dimTimer = setTimeout(() => { if (st.multi && !trayOpen()) root.classList.add('dim'); }, 3000);
+    if ((fsEl() || root.classList.contains('tv')) && !ui.sheetWrap.classList.contains('show') && !tvBarOpen() && !trayOpen()) {
       idleTimer = setTimeout(() => root.classList.add('idle'), root.classList.contains('tv') ? 4000 : 3000);
     }
   }
@@ -2286,10 +2317,24 @@
   /* ------------------------------------------------------------------ *
    * Input
    * ------------------------------------------------------------------ */
+  function trayOpen() { return !!(ui.tray && ui.tray.classList.contains('show')); }
+  function showTray(on) {
+    ui.tray.classList.toggle('show', on);
+    ui.menu.classList.toggle('on', on);
+    poke();
+  }
   function onClick(e) {
+    // the More tray: a tap anywhere outside it closes it (and does nothing else)
+    if (trayOpen() && !e.target.closest('.tray, [data-a="menu"]')) { showTray(false); st.tap = null; return; }
     const btn = e.target.closest('[data-a]');
     if (btn) {
+      if (btn.closest('.tray')) {
+        if (st.rotHeld) { st.rotHeld = false; return; } // that was a hold (rotate left)
+        // one-off actions close the tray; rotate / landscape / fit keep it open so you can adjust
+        if (!/^(rotr|land|fit)$/.test(btn.dataset.a)) showTray(false);
+      }
       switch (btn.dataset.a) {
+        case 'menu': showTray(!trayOpen()); break;
         case 'close': closeViewer(); break;
         case 'settings': showSheet(false); break;
         case 'fs': toggleFs(); break;
@@ -2388,6 +2433,7 @@
     root.querySelectorAll('[data-a="grid"]').forEach(b => b.classList.add('on'));
     toast(root.classList.contains('tv') ? 'Arrows pick a tile \u00b7 OK skips it' : 'Tap a tile to hear it \u00b7 swipe sideways to skip');
     newScene();
+    poke();
   }
 
   function exitMulti(quiet) {
@@ -2403,6 +2449,7 @@
     root.classList.remove('multi');
     root.querySelectorAll('[data-a="grid"]').forEach(b => b.classList.remove('on'));
     st.active = -1;
+    root.classList.remove('dim'); clearTimeout(dimTimer);
     if (quiet) return;
     requestAnimationFrame(() => {
       scroller.scrollTop = idx * scroller.clientHeight;
