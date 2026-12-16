@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Reddit Swipe Viewer
 // @namespace    reddit-swipe-viewer
-// @version      2.11.0
+// @version      2.12.0
 // @homepageURL  https://github.com/timmul-sudo/reddit-media-grid
 // @updateURL    https://timmul-sudo.github.io/reddit-media-grid/reddit-swipe-viewer.user.js
 // @downloadURL  https://timmul-sudo.github.io/reddit-media-grid/reddit-swipe-viewer.user.js
@@ -364,7 +364,7 @@
   .rail .btn svg{width:20px;height:20px}
   .rail .btn.on{background:#e8202f;box-shadow:0 0 0 2px #fff}
   .rail{transition:opacity .4s}
-  .root.dim .rail{opacity:.3}
+  .root.dim .rail,.root.dim .top{opacity:.3}
   .tray{position:absolute;left:8px;right:60px;bottom:max(16px,env(safe-area-inset-bottom));display:none;grid-template-columns:repeat(4,1fr);gap:6px;padding:12px 8px;border-radius:20px;background:#161617f0;box-shadow:0 8px 30px #000a;z-index:8;max-width:480px;margin:0 auto}
   .tray.show{display:grid}
   .tb{display:flex;flex-direction:column;align-items:center;gap:6px;border:0;background:none;color:#ddd;font:12px system-ui,sans-serif;padding:6px 2px;border-radius:12px;cursor:pointer;-webkit-touch-callout:none;user-select:none}
@@ -625,7 +625,7 @@
       const g = e.target.closest && e.target.closest('.gal');
       st.tap = { x: e.clientX, y: e.clientY, t: Date.now(), top: scroller.scrollTop, g, left: g ? g.scrollLeft : 0, moved: false, tile: e.target.closest && e.target.closest('.tile') };
       st.tapWasHidden = root.classList.contains('clean') || root.classList.contains('idle');
-      if (!root.classList.contains('clean')) poke();
+      if (!st.tapWasHidden) poke();
     }, true);
     root.addEventListener('pointermove', e => {
       const p = st.tap;
@@ -635,14 +635,26 @@
     // 4-up: long-press a tile to zoom it in or out
     root.addEventListener('pointerdown', e => {
       clearTimeout(st.lpTimer);
+      const p = st.tap;
+      const cellEl = !st.multi && e.target.closest && e.target.closest('.cell');
+      if (cellEl && scroller.contains(cellEl) && !e.target.closest('[data-a], a, .ph button')) {
+        // normal view: hold to go (back) to 4-up
+        st.lpTimer = setTimeout(() => {
+          if (st.multi || st.tap !== p || p.moved || S.filter === 'sound') return;
+          p.long = true;
+          try { if (navigator.vibrate) navigator.vibrate(12); } catch (er) { /* ignore */ }
+          enterMulti();
+        }, 450);
+        return;
+      }
       const tileEl = st.multi && e.target.closest && e.target.closest('.tile');
       if (!tileEl) return;
-      const p = st.tap;
       st.lpTimer = setTimeout(() => {
         if (!st.multi || st.tap !== p || p.moved) return;
         const t = multi.tiles[+tileEl.dataset.t];
         if (!t) return;
         p.long = true;
+        clearTimeout(st.tapTimer); st.lastTap = null;
         clearTimeout(multi.tapTimer);
         multi.lastTap = null;
         zoomTile(t, multi.zoom !== t);
@@ -676,7 +688,7 @@
       const c = e.changedTouches[0];
       if (tileSwipe(s0.tile, c.clientX - s0.x, c.clientY - s0.y)) st.tap = null;
     }, { capture: true, passive: true });
-    root.addEventListener('contextmenu', e => { if (e.target.closest && e.target.closest('.tile')) e.preventDefault(); }, true);
+    root.addEventListener('contextmenu', e => { if (e.target.closest && e.target.closest('.tile, .cell')) e.preventDefault(); }, true);
     // 4-up: swipe sideways on a tile to skip it
     root.addEventListener('pointerup', e => {
       const p = st.tap;
@@ -1529,12 +1541,13 @@
 
   function startTimer(secs) {
     stopAuto();
+    st.imgPaused = false;
     auto.dur = auto.left = secs * 1000;
     resumeTimer();
   }
   function resumeTimer() {
     if (st.multi && st.open) multi.tiles.forEach(tResume);
-    if (!auto.left || auto.timer || !st.open) return;
+    if (!auto.left || auto.timer || !st.open || st.imgPaused) return;
     auto.deadline = Date.now() + auto.left;
     auto.timer = setTimeout(() => { auto.timer = 0; auto.left = 0; advance(); }, auto.left);
     const b = ui.tbar;
@@ -1727,10 +1740,13 @@
     root.classList.remove('idle', 'dim');
     clearTimeout(idleTimer);
     clearTimeout(dimTimer);
-    // 4-up: the side buttons sit over the tiles, so they go faint after a few seconds (a tap brings them back)
-    if (st.multi && !trayOpen()) dimTimer = setTimeout(() => { if (st.multi && !trayOpen()) root.classList.add('dim'); }, 3000);
-    if ((fsEl() || root.classList.contains('tv')) && !ui.sheetWrap.classList.contains('show') && !tvBarOpen() && !trayOpen()) {
-      idleTimer = setTimeout(() => root.classList.add('idle'), root.classList.contains('tv') ? 4000 : 3000);
+    const busy = () => ui.sheetWrap.classList.contains('show') || tvBarOpen() || trayOpen() || !st.open;
+    if (root.classList.contains('tv')) {
+      if (!busy()) idleTimer = setTimeout(() => { if (!busy()) root.classList.add('idle'); }, 4000);
+    } else {
+      // buttons go faint after 3s, then disappear after 6s; a tap on the screen brings them back
+      dimTimer = setTimeout(() => { if (!busy()) root.classList.add('dim'); }, 3000);
+      idleTimer = setTimeout(() => { if (!busy()) root.classList.add('idle'); }, 6000);
     }
   }
 
@@ -2365,34 +2381,45 @@
       return;
     }
     const tileEl = e.target.closest('.tile');
-    if (tileEl && st.multi) {
-      if (st.tap && st.tap.long) { st.tap = null; return; } // that was a long press (zoom), not a tap
-      if (Date.now() - (st.lastSwipe || 0) < 500) return; // that was a swipe, not a tap
-      if (!isRealTap()) return;
-      if (st.tapWasHidden) { root.classList.remove('clean'); poke(); return; }
-      const t = multi.tiles[+tileEl.dataset.t];
-      const now = Date.now();
-      if (multi.lastTap && multi.lastTap.t === t && now - multi.lastTap.at < 320) {
-        clearTimeout(multi.tapTimer);
-        multi.lastTap = null;
-        zoomTile(t, multi.zoom !== t);
-        return;
-      }
-      multi.lastTap = { t, at: now };
-      if (multi.sel !== t.i) { multi.waitSound = false; selectTile(t.i, true); }
-      else { clearTimeout(multi.tapTimer); multi.tapTimer = setTimeout(() => pauseTile(t), 330); }
+    const cellEl = !tileEl && e.target.closest('.cell');
+    if (!(tileEl && st.multi) && !(cellEl && scroller.contains(cellEl))) return;
+    if (st.tap && st.tap.long) { st.tap = null; return; } // that was a long press, not a tap
+    if (Date.now() - (st.lastSwipe || 0) < 500) return; // that was a swipe, not a tap
+    if (!isRealTap()) return;
+    const target = tileEl || cellEl;
+    const wasHidden = st.tapWasHidden;
+    const now = Date.now();
+    // second tap on the same spot within 300ms = double tap: pause / resume
+    if (st.lastTap && st.lastTap.el === target && now - st.lastTap.at < 300) {
+      clearTimeout(st.tapTimer);
+      st.lastTap = null;
+      if (tileEl) pauseTile(multi.tiles[+tileEl.dataset.t]);
+      else pauseSingle(cellEl);
       return;
     }
-    const c = e.target.closest('.cell');
-    if (!c || !scroller.contains(c)) return;
-    if (!isRealTap()) return;
-    if (st.tapWasHidden) { root.classList.remove('clean'); poke(); return; }
-    const v = c.querySelector('video');
+    st.lastTap = { el: target, at: now };
+    clearTimeout(st.tapTimer);
+    st.tapTimer = setTimeout(() => {
+      st.lastTap = null;
+      if (tileEl && st.multi) {
+        const t = multi.tiles[+tileEl.dataset.t];
+        // a tap on a different tile moves the sound there; a tap on the sound tile shows / hides the buttons
+        if (t && multi.sel !== t.i) { multi.waitSound = false; selectTile(t.i, true); if (wasHidden) showButtons(); return; }
+      }
+      if (wasHidden) showButtons(); else hideButtons();
+    }, 300);
+  }
+  function showButtons() { root.classList.remove('clean', 'idle'); poke(); }
+  function hideButtons() { root.classList.add('clean'); root.classList.remove('dim'); clearTimeout(idleTimer); clearTimeout(dimTimer); }
+  // normal view: double tap pauses / resumes the video, or holds a picture on screen
+  function pauseSingle(cellEl) {
+    const v = cellEl.querySelector('video');
     if (v) {
       if (v.paused) { v._wantPlay = true; playV(v); flash('play'); } else { v._wantPlay = false; v.pause(); flash('pause'); }
-    } else if (c.querySelector('img')) {
-      root.classList.add('clean');
+      return;
     }
+    if (st.imgPaused) { st.imgPaused = false; resumeTimer(); flash('play'); }
+    else { pauseTimer(); st.imgPaused = true; flash('pause'); }
   }
 
   // A tap = finger barely moved, lifted quickly, and nothing scrolled underneath it
@@ -2431,7 +2458,7 @@
     multi.tiles = [];
     ui.grid.textContent = '';
     root.querySelectorAll('[data-a="grid"]').forEach(b => b.classList.add('on'));
-    toast(root.classList.contains('tv') ? 'Arrows pick a tile \u00b7 OK skips it' : 'Tap a tile to hear it \u00b7 swipe sideways to skip');
+    toast(root.classList.contains('tv') ? 'Arrows pick a tile \u00b7 OK skips it' : 'Tap a tile to hear it \u00b7 double-tap pauses \u00b7 hold to zoom');
     newScene();
     poke();
   }
