@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Reddit Swipe Viewer
 // @namespace    reddit-swipe-viewer
-// @version      2.12.1
+// @version      2.13.0
 // @homepageURL  https://github.com/timmul-sudo/reddit-media-grid
 // @updateURL    https://timmul-sudo.github.io/reddit-media-grid/reddit-swipe-viewer.user.js
 // @downloadURL  https://timmul-sudo.github.io/reddit-media-grid/reddit-swipe-viewer.user.js
@@ -429,7 +429,11 @@
   .sheet-wrap{position:absolute;inset:0;background:#0009;display:none;align-items:flex-end;justify-content:center;z-index:5}
   .sheet-wrap.show{display:flex}
   .sheet{width:100%;max-width:540px;max-height:92%;overflow:auto;background:#1a1a1b;border-radius:18px 18px 0 0;padding:18px 16px;padding-bottom:max(18px,env(safe-area-inset-bottom));user-select:text}
-  .sh-title{font-size:18px;font-weight:700;margin:0 0 12px}
+  .sh-head{display:flex;align-items:center;gap:10px;margin:0 0 12px}
+  .sh-title{font-size:18px;font-weight:700;flex:1}
+  .sh-x{flex:none;width:40px;height:40px;border:0;border-radius:50%;background:#ffffff14;color:#ddd;display:grid;place-items:center;cursor:pointer;padding:0}
+  .sh-x svg{width:20px;height:20px}
+  .sh-note{font-size:12.5px;color:#999;margin:-4px 0 6px}
   .field{display:flex;align-items:center;background:#272729;border:1px solid #3a3a3c;border-radius:12px;padding:0 12px}
   .field b{color:#888;font-weight:600}
   .field input{flex:1;min-width:0;background:transparent;border:0;outline:0;color:#fff;font:16px system-ui,sans-serif;padding:12px 4px}
@@ -536,8 +540,8 @@
       <div class="flash"></div>
       <div class="top ui">
         <button class="btn" data-a="close" title="Close (Esc)">${svg('close')}</button>
-        <button class="chip" data-a="settings" title="Subreddit &amp; sort"><span class="feed"></span>${svg('tune')}</button>
         <span class="sp"></span>
+        <button class="chip" data-a="settings" title="Subreddit &amp; sort"><span class="feed"></span>${svg('tune')}</button>
       </div>
       <div class="rail ui">
         <button class="btn" data-a="fs" title="Full screen (F)">${svg('fs')}</button>
@@ -2135,7 +2139,17 @@
     sh.textContent = '';
     const draft = Object.assign({}, S);
 
-    sh.appendChild(el('div', 'sh-title', first ? 'Which feed?' : 'Feed settings'));
+    {
+      const head = el('div', 'sh-head');
+      head.appendChild(el('div', 'sh-title', first ? 'Which feed?' : 'Feed settings'));
+      const x = el('button', 'sh-x');
+      x.title = 'Close';
+      setHTML(x, svg('close'));
+      // with nothing loaded yet there's nothing to go back to, so close the viewer
+      x.addEventListener('click', () => { if (st.items.length) hideSheet(); else { hideSheet(); closeViewer(); } });
+      head.appendChild(x);
+      sh.appendChild(head);
+    }
     const field = el('div', 'field');
     const prefix = el('b', null, 'r/');
     field.appendChild(prefix);
@@ -2207,14 +2221,27 @@
     loadMySubs(false).then(l => { if (sh.contains(comm)) renderComm(l); },
       e => { if (sh.contains(comm) && !(S.mySubs || []).length) renderComm([], "Couldn't load your communities: " + e.message); });
 
-    const group = (label, opts, key, onPick) => {
+    // options (not the feed itself) take effect as soon as they're changed
+    const setOption = (key, val) => {
+      draft[key] = val;
+      if (S[key] === val) return;
+      S[key] = val;
+      save();
+      if (key === 'autoplay') { scroller.querySelectorAll('video').forEach(v => { v.loop = !S.autoplay; }); ui.auto.classList.toggle('on', !!S.autoplay); st.sheetReactivate = true; }
+      if (key === 'slideSecs') st.sheetReactivate = true;
+      if (key === 'autoRotate') rotateAll();
+      if (key === 'tv') applyTv(true);
+      if (key === 'hideNsfw') st.sheetReload = true;
+      toast('Saved');
+    };
+    const group = (label, opts, key, onPick, instant) => {
       const wrap = el('div');
       wrap.appendChild(el('div', 'lbl', label));
       const row = el('div', 'chips');
       opts.forEach(([v, text]) => {
         const b = el('button', draft[key] === v ? 'sel' : null, text);
         b.addEventListener('click', () => {
-          draft[key] = v;
+          if (instant) setOption(key, v); else draft[key] = v;
           row.querySelectorAll('button').forEach(x => x.classList.toggle('sel', x === b));
           if (onPick) onPick();
         });
@@ -2260,17 +2287,18 @@
     if (ui.loginbar) ui.loginbar.classList.remove('show');
 
     sh.appendChild(el('div', 'lbl', 'Options'));
+    sh.appendChild(el('div', 'sh-note', 'Options save as soon as you change them'));
     const toggle = (key, text) => {
       const row = el('label', 'tg');
       row.appendChild(el('span', null, text));
       const cb = document.createElement('input');
       cb.type = 'checkbox'; cb.checked = !!draft[key];
-      cb.addEventListener('change', () => { draft[key] = cb.checked; });
+      cb.addEventListener('change', () => setOption(key, cb.checked));
       row.appendChild(cb);
       sh.appendChild(row);
     };
     toggle('autoplay', 'Autoplay: move on automatically');
-    group('Picture time (and minimum time for short videos)', DURATIONS.map(n => [n, n + 's']), 'slideSecs');
+    group('Picture time (and minimum time for short videos)', DURATIONS.map(n => [n, n + 's']), 'slideSecs', null, true);
     toggle('autoRotate', 'Turn landscape media sideways to fill a portrait screen');
     toggle('hideNsfw', 'Hide NSFW posts');
     toggle('soundFollow', '4-up: when a video with sound ends, move the sound to the newest tile with sound');
@@ -2281,7 +2309,7 @@
       b.addEventListener('click', () => { hideSheet(); showDiag(); });
       const row = el('div', 'chips'); row.style.marginTop = '14px'; row.appendChild(b); sh.appendChild(row);
     }
-    group('TV remote mode', [['auto', detectTV() ? 'Automatic (TV found)' : 'Automatic'], ['on', 'On'], ['off', 'Off']], 'tv');
+    group('TV remote mode', [['auto', detectTV() ? 'Automatic (TV found)' : 'Automatic'], ['on', 'On'], ['off', 'Off']], 'tv', null, true);
 
     const actions = el('div', 'actions');
     if (st.items.length) {
@@ -2301,18 +2329,14 @@
       if (sub !== HOME && draft.sort === 'best') draft.sort = 'hot';
       const feedChanged = ['sub', 'sort', 't', 'filter', 'hideNsfw'].some(k => String(draft[k]).toLowerCase() !== String(S[k]).toLowerCase())
         || (timed(draft.sort) && draft.t !== S.t);
-      const autoRotChanged = draft.autoRotate !== S.autoRotate;
-      const autoChanged = draft.autoplay !== S.autoplay || draft.slideSecs !== S.slideSecs;
-      const tvChanged = draft.tv !== S.tv;
+      const reload = feedChanged || st.sheetReload;
+      const autoChanged = !!st.sheetReactivate;
+      st.sheetReload = st.sheetReactivate = false;
       Object.assign(S, draft);
       remember(sub);
       save();
       hideSheet();
-      scroller.querySelectorAll('video').forEach(v => { v.loop = !S.autoplay; });
-      ui.auto.classList.toggle('on', !!S.autoplay);
-      if (autoRotChanged) rotateAll();
-      if (tvChanged) applyTv(true);
-      if (feedChanged || !st.items.length) reset();
+      if (reload || !st.items.length) reset();
       else { updateFeedLabel(); if (autoChanged) { const s = scroller.children[st.active]; if (s) activate(s); } }
     }
 
@@ -2326,6 +2350,12 @@
 
   function hideSheet() {
     ui.sheetWrap.classList.remove('show');
+    st.sheetAcct = null;
+    // options changed in the sheet (they're already saved): reload / restart what they affect
+    const reload = st.sheetReload, react = st.sheetReactivate;
+    st.sheetReload = st.sheetReactivate = false;
+    if (reload && st.items.length) reset();
+    else if (react && !st.multi) { const sl = scroller.children[st.active]; if (sl) activate(sl); }
     resumeTimer();
     poke();
   }
