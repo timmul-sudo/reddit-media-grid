@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Reddit Swipe Viewer
 // @namespace    reddit-swipe-viewer
-// @version      2.12.0
+// @version      2.12.1
 // @homepageURL  https://github.com/timmul-sudo/reddit-media-grid
 // @updateURL    https://timmul-sudo.github.io/reddit-media-grid/reddit-swipe-viewer.user.js
 // @downloadURL  https://timmul-sudo.github.io/reddit-media-grid/reddit-swipe-viewer.user.js
@@ -364,7 +364,7 @@
   .rail .btn svg{width:20px;height:20px}
   .rail .btn.on{background:#e8202f;box-shadow:0 0 0 2px #fff}
   .rail{transition:opacity .4s}
-  .root.dim .rail,.root.dim .top{opacity:.3}
+  .root.dim:not(.idle):not(.clean) .rail,.root.dim:not(.idle):not(.clean) .top{opacity:.3}
   .tray{position:absolute;left:8px;right:60px;bottom:max(16px,env(safe-area-inset-bottom));display:none;grid-template-columns:repeat(4,1fr);gap:6px;padding:12px 8px;border-radius:20px;background:#161617f0;box-shadow:0 8px 30px #000a;z-index:8;max-width:480px;margin:0 auto}
   .tray.show{display:grid}
   .tb{display:flex;flex-direction:column;align-items:center;gap:6px;border:0;background:none;color:#ddd;font:12px system-ui,sans-serif;padding:6px 2px;border-radius:12px;cursor:pointer;-webkit-touch-callout:none;user-select:none}
