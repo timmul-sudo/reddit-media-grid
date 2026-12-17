@@ -4,7 +4,7 @@
 Thumb-stick scrolling for Reddit on a phone. Hold your thumb still for a moment until the stick appears, then slide: the further from where you pressed, the faster it scrolls (thumb up scrolls down, like dragging; switchable). Let go to stop. A quick swipe still scrolls normally, and a tap still opens posts.
 
 - Let go while it's scrolling and it keeps going at that speed. Touch the screen to stop it (that touch can be held to start a new lazy scroll; a tap to stop doesn't open anything).
-- Slide sideways to the edge of the circle and hold: the post under the stick opens. Keep your thumb down and you can carry on scrolling the post straight away (bring your thumb back to the middle before opening another). If Reddit loads the post as a new page, put your thumb back down within a few seconds and the stick starts straight away, without holding.
+- Slide to the right edge of the circle and hold: the post under the stick opens. Hold at the left edge instead to go back (like the back button). Keep your thumb down and you can carry on scrolling the post straight away (bring your thumb back to the middle before opening another). If Reddit loads the post as a new page, put your thumb back down within a few seconds and the stick starts straight away, without holding.
 - Over a gallery, nudge sideways and back: left = next picture, right = previous.
 
 Install: https://timmul-sudo.github.io/reddit-media-grid/reddit-lazy-scroll.user.js

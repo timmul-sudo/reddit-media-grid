@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Reddit Lazy Scroll
 // @namespace    https://github.com/timmul-sudo/reddit-media-grid
-// @version      1.4.0
-// @description  Thumb-stick scrolling for Reddit on a phone: hold your thumb still for a moment, then slide up or down; the further you slide, the faster it scrolls. Hold at the side of the circle to open the post; nudge sideways and back to flip through a gallery.
+// @version      1.5.0
+// @description  Thumb-stick scrolling for Reddit on a phone: hold your thumb still for a moment, then slide up or down; the further you slide, the faster it scrolls. Hold at the right of the circle to open the post, at the left to go back; nudge sideways and back to flip through a gallery.
 // @match        https://*.reddit.com/*
 // @grant        GM_getValue
 // @grant        GM_setValue
@@ -91,7 +91,7 @@
       .knob{position:fixed;width:44px;height:44px;margin:-22px 0 0 -22px;border-radius:50%;background:#ff4500;box-shadow:0 2px 10px #0008;display:grid;place-items:center;color:#fff;font:700 18px system-ui,sans-serif}
       .cruise .base,.cruise .zone,.cruise .line{display:none}
       .cruise .knob{opacity:.75;width:36px;height:36px;margin:-18px 0 0 -18px;font-size:15px}
-      .knob.edge{background:conic-gradient(#fff calc(var(--p) * 1%), #ff4500 0);box-shadow:0 0 0 3px #ff4500,0 2px 10px #0008}
+      .knob.edge{color:#c23000;text-shadow:0 0 3px #fff;background:conic-gradient(#fff calc(var(--p) * 1%), #ff4500 0);box-shadow:0 0 0 3px #ff4500,0 2px 10px #0008}
     </style><div class="base"></div><div class="zone"></div><div class="line"></div><div class="knob"></div></div>`;
     (document.body || document.documentElement).appendChild(host);
     return { host, wrap: sh.querySelector('.w'), base: sh.querySelector('.base'), zone: sh.querySelector('.zone'), line: sh.querySelector('.line'), knob: sh.querySelector('.knob') };
@@ -107,7 +107,7 @@
     ui.knob.style.left = kx + 'px'; ui.knob.style.top = (side ? y0 : y) + 'px';
     // the arrow shows which way the page is going
     const goingDown = (y > y0 + DEAD_ZONE) !== !!S.reversed;
-    ui.knob.textContent = side ? (active.edgeT ? '' : dx < 0 ? '\u25C0' : '\u25B6') : Math.abs(y - y0) <= DEAD_ZONE ? '' : goingDown ? '\u25BC' : '\u25B2';
+    ui.knob.textContent = side ? (active.edgeT ? (dx < 0 ? '\u21A9' : '') : dx < 0 ? '\u25C0' : '\u25B6') : Math.abs(y - y0) <= DEAD_ZONE ? '' : goingDown ? '\u25BC' : '\u25B2';
     ui.knob.classList.toggle('edge', !!active.edgeT);
     ui.line.style.display = side ? 'none' : 'block';
     ui.line.style.left = x0 + 'px';
@@ -174,7 +174,7 @@
         a.edgeT = setTimeout(() => {
           if (active !== a) return;
           a.side && (a.side.fired = true);
-          openUnderStick(a);
+          if (a.x < a.x0) goBack(a); else openUnderStick(a);  // left = back, right = open
         }, EDGE_HOLD);
         a.edgeAt = Date.now();
       }
@@ -227,6 +227,17 @@
     arm();
     target.click();
     // the post's page may scroll in a different box: look again as it appears
+    rescan(a);
+  }
+  // hold at the left edge: same as the browser's back button
+  function goBack(a) {
+    clearTimeout(a.edgeT); a.edgeT = 0;
+    a.opened = true;          // nothing more until your thumb is back in the middle
+    a.openedAt = Date.now();
+    a.side = null;
+    try { if (navigator.vibrate) navigator.vibrate([10, 40, 10]); } catch (e) { /* ignore */ }
+    arm();
+    history.back();
     rescan(a);
   }
   function rescan(a) {
