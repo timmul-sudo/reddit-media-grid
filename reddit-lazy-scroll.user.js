@@ -1,0 +1,191 @@
+// ==UserScript==
+// @name         Reddit Lazy Scroll
+// @namespace    https://github.com/timmul-sudo/reddit-media-grid
+// @version      1.0.0
+// @description  Thumb-stick scrolling for Reddit on a phone: hold your thumb still for a moment, then slide up or down. The further you slide from where you pressed, the faster it scrolls. Let go to stop.
+// @match        https://*.reddit.com/*
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @grant        GM_registerMenuCommand
+// @run-at       document-start
+// @updateURL    https://timmul-sudo.github.io/reddit-media-grid/reddit-lazy-scroll.user.js
+// @downloadURL  https://timmul-sudo.github.io/reddit-media-grid/reddit-lazy-scroll.user.js
+// ==/UserScript==
+
+(function () {
+  'use strict';
+
+  /* ---------------- settings ---------------- */
+  const SPEEDS = { slow: 0.6, normal: 1, fast: 1.7 };
+  const HOLDS = { short: 300, normal: 400, long: 600 };
+  const S = Object.assign({ on: true, speed: 'normal', hold: 'normal' }, (() => {
+    try { return JSON.parse(GM_getValue('rls_settings', '{}')); } catch (e) { return {}; }
+  })());
+  const save = () => GM_setValue('rls_settings', JSON.stringify(S));
+  const cycle = (obj, cur) => { const k = Object.keys(obj); return k[(k.indexOf(cur) + 1) % k.length]; };
+  function menus() {
+    GM_registerMenuCommand(`Lazy scroll: ${S.on ? 'ON' : 'OFF'} (tap to switch)`, () => { S.on = !S.on; save(); toast('Lazy scroll ' + (S.on ? 'on' : 'off')); });
+    GM_registerMenuCommand(`Lazy scroll speed: ${S.speed} (tap to change)`, () => { S.speed = cycle(SPEEDS, S.speed); save(); toast('Lazy scroll speed: ' + S.speed); });
+    GM_registerMenuCommand(`Lazy scroll hold time: ${S.hold} (tap to change)`, () => { S.hold = cycle(HOLDS, S.hold); save(); toast('Hold time: ' + S.hold); });
+  }
+  try { menus(); } catch (e) { /* menu not available */ }
+
+  /* ---------------- tuning ---------------- */
+  const MOVE_SLOP = 10;    // px your thumb may wander while holding before it counts as a normal swipe
+  const DEAD_ZONE = 14;    // px around the press point where nothing scrolls
+  const MAX_SPEED = 7000;  // px per second
+  // speed grows faster than distance, so small moves give fine control and big ones fly
+  const speedFor = d => {
+    const a = Math.abs(d) - DEAD_ZONE;
+    if (a <= 0) return 0;
+    return Math.sign(d) * Math.min(MAX_SPEED, 2.4 * Math.pow(a, 1.45) * SPEEDS[S.speed]);
+  };
+
+  /* ---------------- state ---------------- */
+  let press = null;     // { x, y, id, target, timer }
+  let active = null;    // { x0, y0, y, scroller, raf, last }
+  let swallowClickUntil = 0;
+
+  // things the long press must not take over
+  const excluded = el => !!(el && el.closest && el.closest(
+    'input, textarea, select, [contenteditable=""], [contenteditable="true"], #rsv-host, #rsv-launcher, video, iframe'));
+
+  // what to scroll: the nearest scrollable box under the thumb, else the page
+  function scrollerFor(el) {
+    for (let n = el; n && n !== document.body && n !== document.documentElement; n = n.parentElement || (n.getRootNode && n.getRootNode().host)) {
+      if (!(n instanceof Element)) continue;
+      const cs = getComputedStyle(n);
+      if (/(auto|scroll)/.test(cs.overflowY) && n.scrollHeight > n.clientHeight + 20) return n;
+    }
+    return document.scrollingElement || document.documentElement;
+  }
+
+  /* ---------------- on-screen stick ---------------- */
+  let ui = null;
+  function buildUi() {
+    const host = document.createElement('div');
+    host.id = 'rls-host';
+    host.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483646;display:none';
+    const sh = host.attachShadow({ mode: 'open' });
+    sh.innerHTML = `<style>
+      .base{position:fixed;width:84px;height:84px;margin:-42px 0 0 -42px;border-radius:50%;border:2px solid #fff8;background:#0004;box-shadow:0 0 0 1px #0003}
+      .zone{position:fixed;width:${DEAD_ZONE * 2}px;height:${DEAD_ZONE * 2}px;margin:-${DEAD_ZONE}px 0 0 -${DEAD_ZONE}px;border-radius:50%;background:#fff3}
+      .line{position:fixed;width:3px;margin-left:-1.5px;background:linear-gradient(#ff4500,#ff4500cc);border-radius:2px}
+      .knob{position:fixed;width:44px;height:44px;margin:-22px 0 0 -22px;border-radius:50%;background:#ff4500;box-shadow:0 2px 10px #0008;display:grid;place-items:center;color:#fff;font:700 18px system-ui,sans-serif}
+    </style><div class="base"></div><div class="zone"></div><div class="line"></div><div class="knob"></div>`;
+    (document.body || document.documentElement).appendChild(host);
+    return { host, base: sh.querySelector('.base'), zone: sh.querySelector('.zone'), line: sh.querySelector('.line'), knob: sh.querySelector('.knob') };
+  }
+  function drawUi() {
+    if (!ui || !ui.host.isConnected) ui = buildUi();
+    const { x0, y0, y } = active;
+    ui.host.style.display = 'block';
+    for (const e of [ui.base, ui.zone]) { e.style.left = x0 + 'px'; e.style.top = y0 + 'px'; }
+    ui.knob.style.left = x0 + 'px'; ui.knob.style.top = y + 'px';
+    ui.knob.textContent = y < y0 - DEAD_ZONE ? '\u25B2' : y > y0 + DEAD_ZONE ? '\u25BC' : '';
+    ui.line.style.left = x0 + 'px';
+    ui.line.style.top = Math.min(y0, y) + 'px';
+    ui.line.style.height = Math.abs(y - y0) + 'px';
+  }
+  function hideUi() { if (ui) ui.host.style.display = 'none'; }
+
+  let toastEl = null, toastT = 0;
+  function toast(msg) {
+    if (!toastEl) {
+      toastEl = document.createElement('div');
+      toastEl.style.cssText = 'position:fixed;left:50%;bottom:90px;transform:translateX(-50%);background:#1a1a1b;color:#fff;padding:10px 16px;border-radius:999px;font:14px system-ui,sans-serif;z-index:2147483647;pointer-events:none;transition:opacity .3s';
+      (document.body || document.documentElement).appendChild(toastEl);
+    }
+    toastEl.textContent = msg; toastEl.style.opacity = '1';
+    clearTimeout(toastT); toastT = setTimeout(() => { toastEl.style.opacity = '0'; }, 1600);
+  }
+
+  /* ---------------- scrolling loop ---------------- */
+  function tick(now) {
+    if (!active) return;
+    const dt = Math.min(0.05, (now - (active.last || now)) / 1000);
+    active.last = now;
+    const v = speedFor(active.y - active.y0);
+    if (v) {
+      active.carry += v * dt;
+      const step = Math.trunc(active.carry);
+      if (step) {
+        active.carry -= step;
+        const sc = active.scroller;
+        if (sc === document.scrollingElement || sc === document.documentElement) window.scrollBy(0, step);
+        else sc.scrollTop += step;
+      }
+    }
+    active.raf = requestAnimationFrame(tick);
+  }
+
+  /* ---------------- touch handling ---------------- */
+  function start() {
+    const p = press;
+    press = null;
+    if (!p) return;
+    active = { x0: p.x, y0: p.y, y: p.y, id: p.id, scroller: scrollerFor(p.target), carry: 0, last: 0 };
+    // no text selection or long-press menu while the stick is in use
+    document.documentElement.style.setProperty('user-select', 'none', 'important');
+    document.documentElement.style.setProperty('-webkit-user-select', 'none', 'important');
+    try { window.getSelection().removeAllRanges(); } catch (e) { /* ignore */ }
+    try { if (navigator.vibrate) navigator.vibrate(15); } catch (e) { /* ignore */ }
+    drawUi();
+    active.raf = requestAnimationFrame(tick);
+  }
+  function stop() {
+    if (!active) return;
+    cancelAnimationFrame(active.raf);
+    active = null;
+    hideUi();
+    document.documentElement.style.removeProperty('user-select');
+    document.documentElement.style.removeProperty('-webkit-user-select');
+    try { window.getSelection().removeAllRanges(); } catch (e) { /* ignore */ }
+    swallowClickUntil = Date.now() + 500; // letting go mustn't open the post under your thumb
+  }
+
+  const touchOf = (e, id) => { for (const t of e.changedTouches) if (t.identifier === id) return t; return null; };
+
+  window.addEventListener('touchstart', e => {
+    if (!S.on) return;
+    if (active) { stop(); return; }              // a second finger ends it
+    if (e.touches.length !== 1) { clearTimeout(press && press.timer); press = null; return; }
+    if (excluded(e.target) || document.fullscreenElement) return;
+    const t = e.touches[0];
+    clearTimeout(press && press.timer);
+    press = { x: t.clientX, y: t.clientY, id: t.identifier, target: e.target };
+    press.timer = setTimeout(start, HOLDS[S.hold]);
+  }, { capture: true, passive: true });
+
+  window.addEventListener('touchmove', e => {
+    if (active) {
+      const t = touchOf(e, active.id);
+      if (!t) return;
+      e.preventDefault();                          // the page doesn't pan itself while you steer
+      e.stopPropagation();
+      active.y = t.clientY;
+      drawUi();
+      return;
+    }
+    if (press) {
+      const t = touchOf(e, press.id);
+      if (t && Math.hypot(t.clientX - press.x, t.clientY - press.y) > MOVE_SLOP) { clearTimeout(press.timer); press = null; } // normal swipe
+    }
+  }, { capture: true, passive: false });
+
+  const end = e => {
+    if (press) { clearTimeout(press.timer); press = null; }
+    if (active && (!e.changedTouches || touchOf(e, active.id))) { e.preventDefault(); stop(); }
+  };
+  window.addEventListener('touchend', end, { capture: true, passive: false });
+  window.addEventListener('touchcancel', end, { capture: true, passive: false });
+
+  // stop the long-press menu / text selection, and the tap that letting go would cause
+  window.addEventListener('contextmenu', e => { if (active || (press && S.on)) { e.preventDefault(); e.stopPropagation(); } }, true);
+  window.addEventListener('selectstart', e => { if (active) e.preventDefault(); }, true);
+  window.addEventListener('click', e => {
+    if (Date.now() < swallowClickUntil) { e.preventDefault(); e.stopPropagation(); swallowClickUntil = 0; }
+  }, true);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) stop(); });
+  window.addEventListener('blur', stop);
+})();
