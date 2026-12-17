@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Lazy Scroll
 // @namespace    https://github.com/timmul-sudo/reddit-media-grid
-// @version      2.3.0
+// @version      2.4.0
 // @description  Thumb-stick scrolling for any website on a phone: hold your thumb still for a moment, then slide up or down; the further you slide, the faster it scrolls. Hold at the right of the circle to open what's under it (further right: forward), at the left to go back (further left: a menu for the link, picture, video or text under the stick); nudge sideways and back for the next or previous picture or post.
 // @match        *://*/*
 // @noframes
@@ -19,7 +19,7 @@
 
   /* ---------------- settings ---------------- */
   const SPEEDS = { slow: 0.6, normal: 1, fast: 1.7 };
-  const HOLDS = { short: 300, normal: 400, long: 600 };
+  const HOLDS = { short: 450, normal: 600, long: 800 };
   const S = Object.assign({ on: true, speed: 'normal', hold: 'normal', reversed: true }, (() => {
     try { return JSON.parse(GM_getValue('rls_settings', '{}')); } catch (e) { return {}; }
   })());
@@ -71,6 +71,7 @@
   let press = null;     // { x, y, id, target, timer }
   let active = null;    // { x0, y0, y, scroller, raf, last }
   let swallowClickUntil = 0;
+  let lastClickAt = 0;
   let stopTouch = null; // the touch that stopped cruising
   // after the stick opens a post: the next touch starts it again at once, no hold needed
   const ARM_MS = 6000;
@@ -132,6 +133,7 @@
     start();
     active.x = x; active.y = y;
     active.opened = true;     // the thumb is probably still at the edge: don't open something else
+    active.maxD = 99;
     drawUi();
     return true;
   }
@@ -440,25 +442,36 @@
     f.src = url;
     a.frame = f; a.frameUrl = url; a.frameReady = false;
     (document.body || document.documentElement).appendChild(f);
-    const fail = () => { if (active === a && a.frame === f) { a.frameFailed = true; location.href = url; } };
+    const fail = () => {
+      if (a.frame !== f) return;
+      document.removeEventListener('securitypolicyviolation', onCsp);
+      a.frameFailed = true;
+      if (active === a) location.href = url;   // just go there the normal way
+    };
+    // the site's own security policy may not allow showing its pages inside a frame: give up at once
+    const onCsp = e => { if (/^(frame|child|default)-src/.test(e.effectiveDirective || e.violatedDirective || '')) fail(); };
+    document.addEventListener('securitypolicyviolation', onCsp);
     // the page has to load inside the frame and be readable by us; if the site refuses (or it
     // redirects to another site), just go there the normal way
     const check = () => {
       if (a.frame !== f) return;
       let d = null;
       try { d = f.contentDocument; } catch (e) { return fail(); }
-      if (!d) return fail();
-      if (d.URL !== 'about:blank' && d.body && d.readyState !== 'loading') {
+      if (!d || (d.URL !== 'about:blank' && !d.URL.startsWith(location.origin + '/'))) return fail();
+      // ready once the real page (not a blank or error page) has something to show
+      if (d.URL.startsWith(location.origin + '/') && d.body && (d.readyState !== 'loading' || d.body.children.length > 2)) {
         a.frameReady = true;
+        document.removeEventListener('securitypolicyviolation', onCsp);
+        f.addEventListener('load', () => { if (a.frame === f) a.scroller = scrollerFor(d.elementFromPoint(a.x0, a.y0) || d.body); }, { once: true });
         a.scroller = scrollerFor(d.elementFromPoint(a.x0, a.y0) || d.body);
         if (ui) drawUi();
         return;
       }
       setTimeout(check, 100);
     };
-    f.addEventListener('load', () => { if (!a.frameReady) { let d = null; try { d = f.contentDocument; } catch (e) { /* refused */ } if (!d || d.URL === 'about:blank') fail(); else check(); } });
+    f.addEventListener('load', () => { if (!a.frameReady) { let d = null; try { d = f.contentDocument; } catch (e) { /* refused */ } if (!d || !d.URL.startsWith(location.origin + '/')) fail(); else check(); } });
     setTimeout(check, 150);
-    setTimeout(() => { if (a.frame === f && !a.frameReady) fail(); }, 12000);
+    setTimeout(() => { if (a.frame === f && !a.frameReady) fail(); }, 6000);
     drawUi();
   }
   function closePreview(a) {
@@ -476,7 +489,7 @@
     let url = a.frameUrl, y = 0;
     try {
       const d = f.contentDocument;
-      if (d && d.URL !== 'about:blank') { url = d.URL; if (a.scroller === d.scrollingElement) y = Math.round(d.scrollingElement.scrollTop); }
+      if (d && d.URL.startsWith(location.origin + '/')) { url = d.URL; if (a.scroller === d.scrollingElement) y = Math.round(d.scrollingElement.scrollTop); }
     } catch (e) { /* ignore */ }
     const c = JSON.stringify({ t: Date.now(), x0: a.x0, y0: a.y0, scrollY: y, cv: v || 0 });
     try { sessionStorage.setItem('rls_carry', c); } catch (e) { /* ignore */ }
@@ -692,6 +705,7 @@
     document.documentElement.style.setProperty('-webkit-user-select', 'none', 'important');
     try { window.getSelection().removeAllRanges(); } catch (e) { /* ignore */ }
     try { if (navigator.vibrate) navigator.vibrate(15); } catch (e) { /* ignore */ }
+    active.startedAt = Date.now();
     drawUi();
     active.raf = requestAnimationFrame(tick);
   }
@@ -702,6 +716,7 @@
       else { const u = active.frameUrl; active.frame = null; if (!active.frameFailed) location.href = u; }
     }
     const wasOpened = !!(active.opened || active.committed || active.frameFailed);
+    const moved = (active.maxD || 0) > DEAD_ZONE;
     cancelAnimationFrame(active.raf);
     clearTimeout(active.edgeT);
     const tg = active.target;
@@ -711,7 +726,9 @@
     document.documentElement.style.removeProperty('user-select');
     document.documentElement.style.removeProperty('-webkit-user-select');
     try { window.getSelection().removeAllRanges(); } catch (e) { /* ignore */ }
-    swallowClickUntil = Date.now() + 500; // letting go mustn't open the post under your thumb
+    // letting go after steering mustn't open the post under your thumb; if the stick appeared but
+    // you never moved, it was probably meant as a tap, so let that through
+    if (moved) swallowClickUntil = Date.now() + 500;
     if (!wasOpened) { armedUntil = 0; clearCarry(); }
   }
 
@@ -765,6 +782,7 @@
       if (menuHost) return;                        // the menu just opened: the stick waits for you to let go
       active.x = t.clientX;
       active.y = t.clientY;
+      active.maxD = Math.max(active.maxD || 0, Math.hypot(active.x - active.x0, active.y - active.y0));
       // still hearing this thumb well after a post opened: the page didn't reload, no need for the quick restart
       if (active.openedAt && Date.now() - active.openedAt > 1200 && armedUntil) {
         armedUntil = 0; active.openedAt = 0;
@@ -786,6 +804,7 @@
     if (!active && carried && adopt(e.clientX, e.clientY, e.target, 'p' + e.pointerId)) active.viaPointer = true;
     if (active && active.viaPointer && !active.cruise && !menuHost) {
       active.x = e.clientX; active.y = e.clientY;
+      active.maxD = Math.max(active.maxD || 0, Math.hypot(active.x - active.x0, active.y - active.y0));
       sideMoves(); drawUi();
     }
   }, true);
@@ -807,7 +826,12 @@
       e.preventDefault();
       const v = e.type === 'touchend' ? currentSpeed(active) : 0;
       if (active.frame && active.frameReady) { commitPreview(active, v); stop(); return; }
-      if (v) cruise(v); else stop();
+      if (v) { cruise(v); return; }
+      // the stick came up but you never moved and let go soon: treat it as the tap you meant
+      const tapLike = e.type === 'touchend' && (active.maxD || 0) <= DEAD_ZONE && !active.opened && Date.now() - (active.startedAt || 0) < 1500;
+      const tg = active.target, at = Date.now();
+      stop();
+      if (tapLike && tg && !excluded(tg)) setTimeout(() => { if (lastClickAt < at && tg.isConnected) tg.click(); }, 150);
     }
   }
   // let go while scrolling: carry on at the same speed until the next touch
@@ -833,6 +857,7 @@
   window.addEventListener('contextmenu', e => { if (active || (press && enabled())) { e.preventDefault(); e.stopPropagation(); } }, true);
   window.addEventListener('selectstart', e => { if (active) e.preventDefault(); }, true);
   window.addEventListener('click', e => {
+    lastClickAt = Date.now();
     if (inMenu(e)) return;
     if (Date.now() < swallowClickUntil) { e.preventDefault(); e.stopPropagation(); swallowClickUntil = 0; }
   }, true);
