@@ -1,12 +1,13 @@
 // ==UserScript==
 // @name         Reddit Lazy Scroll
 // @namespace    https://github.com/timmul-sudo/reddit-media-grid
-// @version      1.5.1
-// @description  Thumb-stick scrolling for Reddit on a phone: hold your thumb still for a moment, then slide up or down; the further you slide, the faster it scrolls. Hold at the right of the circle to open the post, at the left to go back; nudge sideways and back to flip through a gallery.
+// @version      1.6.0
+// @description  Thumb-stick scrolling for Reddit on a phone: hold your thumb still for a moment, then slide up or down; the further you slide, the faster it scrolls. Hold at the right of the circle to open the post (further right: forward), at the left to go back (further left: a menu for the link, picture, video or text under the stick); nudge sideways and back to flip through a gallery.
 // @match        https://*.reddit.com/*
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_registerMenuCommand
+// @grant        GM_download
 // @run-at       document-start
 // @updateURL    https://timmul-sudo.github.io/reddit-media-grid/reddit-lazy-scroll.user.js
 // @downloadURL  https://timmul-sudo.github.io/reddit-media-grid/reddit-lazy-scroll.user.js
@@ -38,6 +39,16 @@
   const EDGE = 36;         // px left that counts as "at the edge of the circle" (go back)
   const EDGE_OPEN = 28;    // px right that counts as "at the edge" (open the post), a slightly shorter drag
   const EDGE_HOLD = 550;   // ms to hold at the edge before the post opens
+  const FAR = 56;          // px sideways for the outer ring: right = forward, left = menu
+  const ZONES = {
+    open: { icon: '\u2197', label: 'Open' },
+    back: { icon: '\u21A9', label: 'Back' },
+    fwd:  { icon: '\u21AA', label: 'Forward' },
+    menu: { icon: '\u2630', label: 'Menu' },
+  };
+  const zoneFor = (dx, out) => !out ? null
+    : dx > 0 ? (out >= FAR ? 'fwd' : out >= EDGE_OPEN ? 'open' : null)
+    : (out >= FAR ? 'menu' : out >= EDGE ? 'back' : null);
   const NUDGE = 22;        // px sideways (and back) that flips a gallery
   const NUDGE_TIME = 600;  // ms the nudge may take
   // speed grows faster than distance, so small moves give fine control and big ones fly
@@ -66,7 +77,7 @@
 
   // things the long press must not take over
   const excluded = el => !!(el && el.closest && el.closest(
-    'input, textarea, select, [contenteditable=""], [contenteditable="true"], #rsv-host, #rsv-launcher, video, iframe'));
+    'input, textarea, select, [contenteditable=""], [contenteditable="true"], #rsv-host, #rsv-launcher, #rls-menu, video, iframe'));
 
   // what to scroll: the nearest scrollable box under the thumb, else the page
   function scrollerFor(el) {
@@ -87,29 +98,34 @@
     const sh = host.attachShadow({ mode: 'open' });
     sh.innerHTML = `<div class="w"><style>
       .base{position:fixed;width:84px;height:84px;margin:-42px 0 0 -42px;border-radius:50%;border:2px solid #fff8;background:#0004;box-shadow:0 0 0 1px #0003}
+      .far{position:fixed;width:${FAR * 2}px;height:${FAR * 2}px;margin:-${FAR}px 0 0 -${FAR}px;border-radius:50%;border:2px dashed #fff6}
+      .label{position:fixed;transform:translate(-50%,-100%);margin-top:-${FAR + 8}px;background:#1a1a1be6;color:#fff;padding:4px 12px;border-radius:999px;font:600 14px system-ui,sans-serif;white-space:nowrap;display:none}
       .zone{position:fixed;width:${DEAD_ZONE * 2}px;height:${DEAD_ZONE * 2}px;margin:-${DEAD_ZONE}px 0 0 -${DEAD_ZONE}px;border-radius:50%;background:#fff3}
       .line{position:fixed;width:3px;margin-left:-1.5px;background:linear-gradient(#ff4500,#ff4500cc);border-radius:2px}
       .knob{position:fixed;width:44px;height:44px;margin:-22px 0 0 -22px;border-radius:50%;background:#ff4500;box-shadow:0 2px 10px #0008;display:grid;place-items:center;color:#fff;font:700 18px system-ui,sans-serif}
-      .cruise .base,.cruise .zone,.cruise .line{display:none}
+      .cruise .base,.cruise .zone,.cruise .line,.cruise .far,.cruise .label{display:none}
       .cruise .knob{opacity:.75;width:36px;height:36px;margin:-18px 0 0 -18px;font-size:15px}
       .knob.edge{color:#c23000;text-shadow:0 0 3px #fff;background:conic-gradient(#fff calc(var(--p) * 1%), #ff4500 0);box-shadow:0 0 0 3px #ff4500,0 2px 10px #0008}
-    </style><div class="base"></div><div class="zone"></div><div class="line"></div><div class="knob"></div></div>`;
+    </style><div class="far"></div><div class="base"></div><div class="zone"></div><div class="label"></div><div class="line"></div><div class="knob"></div></div>`;
     (document.body || document.documentElement).appendChild(host);
-    return { host, wrap: sh.querySelector('.w'), base: sh.querySelector('.base'), zone: sh.querySelector('.zone'), line: sh.querySelector('.line'), knob: sh.querySelector('.knob') };
+    return { host, wrap: sh.querySelector('.w'), base: sh.querySelector('.base'), zone: sh.querySelector('.zone'), far: sh.querySelector('.far'), label: sh.querySelector('.label'), line: sh.querySelector('.line'), knob: sh.querySelector('.knob') };
   }
   function drawUi() {
     if (!ui || !ui.host.isConnected) ui = buildUi();
     const { x0, y0, y } = active;
     const dx = active.x - x0;
     const side = Math.abs(dx) > DEAD_ZONE && Math.abs(dx) > Math.abs(y - y0);
-    const kx = side ? x0 + Math.max(-48, Math.min(48, dx)) : x0;
+    const kx = side ? x0 + Math.max(-FAR - 8, Math.min(FAR + 8, dx)) : x0;
     ui.host.style.display = 'block';
-    for (const e of [ui.base, ui.zone]) { e.style.left = x0 + 'px'; e.style.top = y0 + 'px'; }
+    for (const e of [ui.base, ui.zone, ui.far, ui.label]) { e.style.left = x0 + 'px'; e.style.top = y0 + 'px'; }
     ui.knob.style.left = kx + 'px'; ui.knob.style.top = (side ? y0 : y) + 'px';
     // the arrow shows which way the page is going
     const goingDown = (y > y0 + DEAD_ZONE) !== !!S.reversed;
-    ui.knob.textContent = side ? (active.edgeT ? (dx < 0 ? '\u21A9' : '') : dx < 0 ? '\u25C0' : '\u25B6') : Math.abs(y - y0) <= DEAD_ZONE ? '' : goingDown ? '\u25BC' : '\u25B2';
-    ui.knob.classList.toggle('edge', !!active.edgeT);
+    const z = active.edgeT && ZONES[active.edgeZone];
+    ui.knob.textContent = side ? (z ? z.icon : dx < 0 ? '\u25C0' : '\u25B6') : Math.abs(y - y0) <= DEAD_ZONE ? '' : goingDown ? '\u25BC' : '\u25B2';
+    ui.knob.classList.toggle('edge', !!z);
+    ui.label.style.display = z ? 'block' : 'none';
+    if (z) ui.label.textContent = z.label;
     ui.line.style.display = side ? 'none' : 'block';
     ui.line.style.left = x0 + 'px';
     ui.line.style.top = Math.min(y0, y) + 'px';
@@ -170,16 +186,23 @@
     if (out >= NUDGE && !a.side && !a.opened) a.side = { dir: Math.sign(dx), at: Date.now(), fired: false };
     // at the edge: start (or keep) the hold-to-open countdown
     if (a.opened && Math.abs(dx) < DEAD_ZONE) a.opened = false;
-    if (out >= (dx > 0 ? EDGE_OPEN : EDGE) && !a.opened) {
-      if (!a.edgeT) {
+    // which ring the thumb is in; moving to another ring starts its countdown again
+    const zone = a.opened ? null : zoneFor(dx, out);
+    if (zone) {
+      if (zone !== a.edgeZone) {
+        clearTimeout(a.edgeT);
+        a.edgeZone = zone;
+        a.edgeAtPerf = 0;
         a.edgeT = setTimeout(() => {
           if (active !== a) return;
           a.side && (a.side.fired = true);
-          if (a.x < a.x0) goBack(a); else openUnderStick(a);  // left = back, right = open
+          if (zone === 'open') openUnderStick(a);
+          else if (zone === 'back') goHistory(a, -1);
+          else if (zone === 'fwd') goHistory(a, 1);
+          else openMenu(a);
         }, EDGE_HOLD);
-        a.edgeAt = Date.now();
       }
-    } else if (a.edgeT) { clearTimeout(a.edgeT); a.edgeT = 0; a.edgeAt = 0; }
+    } else if (a.edgeT) { clearTimeout(a.edgeT); a.edgeT = 0; a.edgeZone = null; }
     // back in the middle: that was a nudge
     if (a.side && Math.abs(dx) < DEAD_ZONE) {
       const sd = a.side;
@@ -206,23 +229,26 @@
     return null;
   }
 
+  // the post (or else the link) under the stick
+  function linkFor(el) {
+    const post = closestAcross(el, 'shreddit-post, article, .thing, [data-testid="post-container"]');
+    if (post) {
+      const a = post.querySelector('a[slot="full-post-link"]') || post.querySelector('a[href*="/comments/"]') || post.querySelector('a.title');
+      if (a) return { a, post: true };
+    }
+    const a = closestAcross(el, 'a[href]');
+    return a ? { a, post: false } : null;
+  }
+
   // open the post under the stick, as if you'd tapped it
   function openUnderStick(a) {
     const el = underStick(a);
-    clearTimeout(a.edgeT); a.edgeT = 0;
+    clearTimeout(a.edgeT); a.edgeT = 0; a.edgeZone = null;
     a.opened = true;          // no second open until your thumb is back in the middle
     a.openedAt = Date.now();
     a.side = null;
     if (!el) return;
-    let target = el;
-    const post = closestAcross(el, 'shreddit-post, article, .thing, [data-testid="post-container"]');
-    if (post) {
-      target = post.querySelector('a[slot="full-post-link"]') ||
-        post.querySelector('a[href*="/comments/"]') ||
-        post.querySelector('a.title') || el;
-    } else {
-      target = closestAcross(el, 'a[href]') || el;
-    }
+    const target = (linkFor(el) || {}).a || el;
     try { if (navigator.vibrate) navigator.vibrate([10, 40, 10]); } catch (e) { /* ignore */ }
     swallowClickUntil = 0;
     arm();
@@ -230,15 +256,15 @@
     // the post's page may scroll in a different box: look again as it appears
     rescan(a);
   }
-  // hold at the left edge: same as the browser's back button
-  function goBack(a) {
-    clearTimeout(a.edgeT); a.edgeT = 0;
+  // hold at the left edge: back; at the far right: forward (the browser's own buttons)
+  function goHistory(a, dir) {
+    clearTimeout(a.edgeT); a.edgeT = 0; a.edgeZone = null;
     a.opened = true;          // nothing more until your thumb is back in the middle
     a.openedAt = Date.now();
     a.side = null;
     try { if (navigator.vibrate) navigator.vibrate([10, 40, 10]); } catch (e) { /* ignore */ }
     arm();
-    history.back();
+    if (dir < 0) history.back(); else history.forward();
     rescan(a);
   }
   function rescan(a) {
@@ -281,6 +307,145 @@
   }
   function pulse() { try { if (navigator.vibrate) navigator.vibrate(8); } catch (e) { /* ignore */ } }
 
+  /* ---------------- far left: a menu for what's under the stick ---------------- */
+  let menuHost = null;
+  function closeMenu() { if (menuHost) { menuHost.remove(); menuHost = null; } }
+  // everything under the middle of the stick, inside shadow roots too
+  function stackUnder(a) {
+    if (ui) ui.host.style.display = 'none';
+    const out = [];
+    const walk = root => {
+      for (const n of root.elementsFromPoint(a.x0, a.y0)) {
+        if (out.includes(n)) continue;
+        out.push(n);
+        if (n.shadowRoot && n.shadowRoot !== root) walk(n.shadowRoot);
+      }
+    };
+    try { walk(document); } catch (e) { /* ignore */ }
+    if (ui && active) ui.host.style.display = 'block';
+    return out;
+  }
+  function copy(text) {
+    const fallback = () => {
+      const t = document.createElement('textarea');
+      t.value = text; t.style.cssText = 'position:fixed;opacity:0';
+      document.body.appendChild(t); t.select();
+      let ok = false;
+      try { ok = document.execCommand('copy'); } catch (e) { /* ignore */ }
+      t.remove();
+      toast(ok ? 'Copied' : 'Could not copy');
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(() => toast('Copied'), fallback);
+    else fallback();
+  }
+  function share(url, title) {
+    if (navigator.share) navigator.share({ url, title }).catch(() => { /* closed */ });
+    else copy(url);
+  }
+  function saveImage(url) {
+    const openIt = () => { toast('Long-press the picture to save it'); location.href = url; };
+    if (typeof GM_download !== 'function') return openIt();
+    const name = decodeURIComponent(url.split(/[?#]/)[0].split('/').pop() || 'image.jpg');
+    try { GM_download({ url, name, onload: () => toast('Saved ' + name), onerror: openIt }); toast('Saving\u2026'); }
+    catch (e) { openIt(); }
+  }
+  function scrollEnd(sc, toBottom) {
+    const page = !sc || sc === document.scrollingElement || sc === document.documentElement;
+    if (page) window.scrollTo({ top: toBottom ? document.documentElement.scrollHeight : 0 });
+    else sc.scrollTop = toBottom ? sc.scrollHeight : 0;
+  }
+  function openMenu(a) {
+    clearTimeout(a.edgeT); a.edgeT = 0; a.edgeZone = null;
+    a.opened = true;          // nothing more until your thumb is back in the middle
+    a.side = null;
+    const el = underStick(a);
+    const stack = stackUnder(a);
+    const sc = a.scroller;
+    const sections = [];
+    const link = el && linkFor(el);
+    if (link) {
+      const href = link.a.href;
+      sections.push([link.post ? 'Post' : 'Link', [
+        ['Open', () => link.a.click()],
+        ['Copy link', () => copy(href)],
+        ['Share link', () => share(href)],
+      ]]);
+    }
+    const img = stack.find(n => n.tagName === 'IMG' && (n.currentSrc || n.src)) || (el && closestAcross(el, 'img'));
+    if (img) {
+      const src = img.currentSrc || img.src;
+      sections.push(['Picture', [
+        ['Save picture', () => saveImage(src)],
+        ['Open picture', () => { location.href = src; }],
+        ['Copy picture link', () => copy(src)],
+        ['Share picture', () => share(src)],
+      ]]);
+    }
+    let vid = stack.find(n => n.tagName === 'VIDEO');
+    if (!vid && el) { const pl = closestAcross(el, 'shreddit-player, shreddit-player-2'); vid = pl && ((pl.shadowRoot && pl.shadowRoot.querySelector('video')) || pl.querySelector('video')); }
+    if (vid) {
+      sections.push(['Video', [
+        [vid.paused ? 'Play' : 'Pause', () => { if (vid.paused) vid.play(); else vid.pause(); }],
+        ['Full screen', () => (vid.requestFullscreen || vid.webkitEnterFullscreen).call(vid)],
+      ]]);
+    }
+    const para = el && closestAcross(el, 'p, li, blockquote, pre, h1, h2, h3, h4, h5, h6, td');
+    if (para && para.innerText.trim()) {
+      sections.push(['Text', [
+        ['Copy text', () => copy(para.innerText.trim())],
+        ['Select text', () => { const r = document.createRange(); r.selectNodeContents(para); const s = window.getSelection(); s.removeAllRanges(); s.addRange(r); }],
+      ]]);
+    }
+    sections.push(['Page', [
+      ['Top of page', () => scrollEnd(sc, false)],
+      ['Bottom of page', () => scrollEnd(sc, true)],
+      ['Reload', () => location.reload()],
+      ['Copy page link', () => copy(location.href)],
+      ['Share page', () => share(location.href, document.title)],
+    ]]);
+    try { if (navigator.vibrate) navigator.vibrate([10, 40, 10]); } catch (e) { /* ignore */ }
+    showMenu(sections, a.x0, a.y0);
+  }
+  function showMenu(sections, x, y) {
+    closeMenu();
+    const host = document.createElement('div');
+    host.id = 'rls-menu';
+    host.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483647';
+    const sh = host.attachShadow({ mode: 'open' });
+    sh.innerHTML = `<style>
+      .m{position:fixed;pointer-events:auto;min-width:210px;max-width:85vw;max-height:70vh;overflow:auto;overscroll-behavior:contain;background:#1a1a1b;color:#fff;border-radius:14px;box-shadow:0 6px 30px #000b;font:15px system-ui,sans-serif;padding:4px 0}
+      .h{padding:10px 16px 2px;font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:#999}
+      button{display:block;width:100%;text-align:left;background:none;border:0;color:inherit;font:inherit;padding:11px 16px}
+      button:active{background:#ffffff22}
+    </style><div class="m"></div>`;
+    const m = sh.querySelector('.m');
+    for (const [title, items] of sections) {
+      const h = document.createElement('div');
+      h.className = 'h'; h.textContent = title;
+      m.appendChild(h);
+      for (const [label, fn] of items) {
+        const b = document.createElement('button');
+        b.textContent = label;
+        b.addEventListener('click', e => {
+          e.stopPropagation();
+          closeMenu();
+          try { fn(); } catch (er) { toast('That didn\u2019t work here'); }
+        });
+        m.appendChild(b);
+      }
+    }
+    (document.body || document.documentElement).appendChild(host);
+    menuHost = host;
+    // next to the stick, kept on screen
+    const r = m.getBoundingClientRect();
+    const left = Math.min(Math.max(8, x - r.width / 2), innerWidth - r.width - 8);
+    let top = y - r.height - FAR - 12;
+    if (top < 8) top = Math.min(innerHeight - r.height - 8, y + FAR + 12);
+    m.style.left = left + 'px';
+    m.style.top = Math.max(8, top) + 'px';
+  }
+  const inMenu = e => !!(menuHost && e.composedPath && e.composedPath().includes(menuHost));
+
   /* ---------------- touch handling ---------------- */
   function start() {
     const p = press;
@@ -319,6 +484,13 @@
   const touchOf = (e, id) => { for (const t of e.changedTouches) if (t.identifier === id) return t; return null; };
 
   window.addEventListener('touchstart', e => {
+    // the menu is open: a touch on it is for the menu, anywhere else just closes it
+    if (menuHost && !active) {
+      if (inMenu(e)) return;
+      closeMenu();
+      swallowClickUntil = Date.now() + 800;
+      return;
+    }
     if (!S.on) return;
     // the thumb that opened a post lost its touch (new page): this touch carries on straight away
     if (active && active.opened && !active.cruise) stop();
@@ -352,6 +524,7 @@
       if (!t) return;
       e.preventDefault();                          // the page doesn't pan itself while you steer
       e.stopPropagation();
+      if (menuHost) return;                        // the menu just opened: the stick waits for you to let go
       active.x = t.clientX;
       active.y = t.clientY;
       // still hearing this thumb well after a post opened: the page didn't reload, no need for the quick restart
@@ -404,8 +577,9 @@
   window.addEventListener('contextmenu', e => { if (active || (press && S.on)) { e.preventDefault(); e.stopPropagation(); } }, true);
   window.addEventListener('selectstart', e => { if (active) e.preventDefault(); }, true);
   window.addEventListener('click', e => {
+    if (inMenu(e)) return;
     if (Date.now() < swallowClickUntil) { e.preventDefault(); e.stopPropagation(); swallowClickUntil = 0; }
   }, true);
-  document.addEventListener('visibilitychange', () => { if (document.hidden) stop(); });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) { stop(); closeMenu(); } });
   window.addEventListener('blur', stop);
 })();
