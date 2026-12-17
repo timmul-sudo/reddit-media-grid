@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Lazy Scroll
 // @namespace    https://github.com/timmul-sudo/reddit-media-grid
-// @version      2.0.0
+// @version      2.1.0
 // @description  Thumb-stick scrolling for any website on a phone: hold your thumb still for a moment, then slide up or down; the further you slide, the faster it scrolls. Hold at the right of the circle to open what's under it (further right: forward), at the left to go back (further left: a menu for the link, picture, video or text under the stick); nudge sideways and back for the next or previous picture or post.
 // @match        *://*/*
 // @noframes
@@ -75,13 +75,33 @@
   // after the stick opens a post: the next touch starts it again at once, no hold needed
   const ARM_MS = 6000;
   let armedUntil = 0;
+  let carried = null;   // where the stick was on the last page: { x0, y0 }
   try {
-    const c = +GM_getValue('rls_carry', 0);
-    if (c && Date.now() - c < 8000) { armedUntil = Date.now() + ARM_MS; GM_setValue('rls_carry', 0); }
+    const raw = GM_getValue('rls_carry', 0);
+    const c = typeof raw === 'string' ? JSON.parse(raw) : { t: +raw };
+    if (c && c.t && Date.now() - c.t < 8000) {
+      armedUntil = Date.now() + ARM_MS;
+      if (c.x0 != null) carried = { x0: c.x0, y0: c.y0 };
+      GM_setValue('rls_carry', 0);
+    }
   } catch (e) { /* ignore */ }
-  function arm() {
+  function arm(a) {
     armedUntil = Date.now() + ARM_MS;
-    try { GM_setValue('rls_carry', Date.now()); } catch (e) { /* ignore */ }
+    try { GM_setValue('rls_carry', JSON.stringify({ t: Date.now(), x0: a.x0, y0: a.y0 })); } catch (e) { /* ignore */ }
+  }
+  // a new page has loaded but the thumb that opened it never left the screen: if the browser
+  // still tells this page about that thumb moving, pick it up with the stick where it was
+  function adopt(x, y, target, id) {
+    if (active || press || !carried || armedUntil < Date.now() || !enabled()) return false;
+    armedUntil = 0;
+    try { GM_setValue('rls_carry', 0); } catch (e) { /* ignore */ }
+    press = { x: carried.x0, y: carried.y0, id, target };
+    carried = null;
+    start();
+    active.x = x; active.y = y;
+    active.opened = true;     // the thumb is probably still at the edge: don't open something else
+    drawUi();
+    return true;
   }
 
   // things the long press must not take over
@@ -348,7 +368,7 @@
     const target = (linkFor(el) || {}).a || el;
     try { if (navigator.vibrate) navigator.vibrate([10, 40, 10]); } catch (e) { /* ignore */ }
     swallowClickUntil = 0;
-    arm();
+    arm(a);
     target.click();
     // the post's page may scroll in a different box: look again as it appears
     rescan(a);
@@ -360,7 +380,7 @@
     a.openedAt = Date.now();
     a.side = null;
     try { if (navigator.vibrate) navigator.vibrate([10, 40, 10]); } catch (e) { /* ignore */ }
-    arm();
+    arm(a);
     if (dir < 0) history.back(); else history.forward();
     rescan(a);
   }
@@ -593,7 +613,7 @@
     // the thumb that opened a post lost its touch (new page): this touch carries on straight away
     if (active && active.opened && !active.cruise) stop();
     if (!active && armedUntil > Date.now() && e.touches.length === 1 && !excluded(e.target)) {
-      armedUntil = 0;
+      armedUntil = 0; carried = null;
       try { GM_setValue('rls_carry', 0); } catch (er) { /* ignore */ }
       const t = e.touches[0];
       clearTimeout(press && press.timer);
@@ -617,6 +637,10 @@
   function onMove(e) {
     if (e.__rls) return;      // already handled (heard on both the element and the window)
     e.__rls = true;
+    if (!active && !press && carried && e.changedTouches && e.changedTouches[0]) {
+      const t = e.changedTouches[0];
+      adopt(t.clientX, t.clientY, e.target, t.identifier);
+    }
     if (active && !active.cruise) {
       const t = touchOf(e, active.id);
       if (!t) return;
@@ -640,6 +664,22 @@
     }
   }
   window.addEventListener('touchmove', onMove, { capture: true, passive: false });
+  // some browsers only report the carried-over thumb as pointer events
+  window.addEventListener('pointermove', e => {
+    if (e.pointerType !== 'touch') return;
+    if (!active && carried && adopt(e.clientX, e.clientY, e.target, 'p' + e.pointerId)) active.viaPointer = true;
+    if (active && active.viaPointer && !active.cruise && !menuHost) {
+      active.x = e.clientX; active.y = e.clientY;
+      sideMoves(); drawUi();
+    }
+  }, true);
+  const pointerEnd = e => {
+    if (!active || !active.viaPointer || active.cruise || e.pointerType !== 'touch') return;
+    const v = e.type === 'pointerup' ? currentSpeed(active) : 0;
+    if (v) cruise(v); else stop();
+  };
+  window.addEventListener('pointerup', pointerEnd, true);
+  window.addEventListener('pointercancel', pointerEnd, true);
 
   function end(e) {
     if (e.__rls) return;
