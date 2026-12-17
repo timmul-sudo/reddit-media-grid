@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Reddit Lazy Scroll
 // @namespace    https://github.com/timmul-sudo/reddit-media-grid
-// @version      1.2.0
+// @version      1.3.0
 // @description  Thumb-stick scrolling for Reddit on a phone: hold your thumb still for a moment, then slide up or down; the further you slide, the faster it scrolls. Hold at the side of the circle to open the post; nudge sideways and back to flip through a gallery.
 // @match        https://*.reddit.com/*
 // @grant        GM_getValue
@@ -132,6 +132,7 @@
       const step = Math.trunc(active.carry);
       if (step) {
         active.carry -= step;
+        if (!active.scroller || !active.scroller.isConnected) active.scroller = scrollerFor(underStick(active) || document.body);
         const sc = active.scroller;
         const page = sc === document.scrollingElement || sc === document.documentElement;
         const before = page ? window.scrollY : sc.scrollTop;
@@ -154,9 +155,10 @@
     const dx = a.x - a.x0, dy = a.y - a.y0;
     const out = Math.abs(dx) > Math.abs(dy) ? Math.abs(dx) : 0;
     // going out sideways
-    if (out >= NUDGE && !a.side) a.side = { dir: Math.sign(dx), at: Date.now(), fired: false };
+    if (out >= NUDGE && !a.side && !a.opened) a.side = { dir: Math.sign(dx), at: Date.now(), fired: false };
     // at the edge: start (or keep) the hold-to-open countdown
-    if (out >= EDGE) {
+    if (a.opened && Math.abs(dx) < DEAD_ZONE) a.opened = false;
+    if (out >= EDGE && !a.opened) {
       if (!a.edgeT) {
         a.edgeT = setTimeout(() => {
           if (active !== a) return;
@@ -195,7 +197,9 @@
   // open the post under the stick, as if you'd tapped it
   function openUnderStick(a) {
     const el = underStick(a);
-    stop();
+    clearTimeout(a.edgeT); a.edgeT = 0;
+    a.opened = true;          // no second open until your thumb is back in the middle
+    a.side = null;
     if (!el) return;
     let target = el;
     const post = closestAcross(el, 'shreddit-post, article, .thing, [data-testid="post-container"]');
@@ -209,6 +213,18 @@
     try { if (navigator.vibrate) navigator.vibrate([10, 40, 10]); } catch (e) { /* ignore */ }
     swallowClickUntil = 0;
     target.click();
+    // the post's page may scroll in a different box: look again as it appears
+    rescan(a);
+  }
+  function rescan(a) {
+    let n = 0;
+    const look = () => {
+      if (active !== a) return;
+      const el = underStick(a);
+      if (el) a.scroller = scrollerFor(el);
+      if (++n < 12) setTimeout(look, 250);
+    };
+    setTimeout(look, 150);
   }
 
   // a nudge left / right over a gallery: next / previous picture
@@ -245,7 +261,12 @@
     const p = press;
     press = null;
     if (!p) return;
-    active = { x0: p.x, y0: p.y, x: p.x, y: p.y, id: p.id, scroller: scrollerFor(p.target), carry: 0, last: 0, side: null, edgeT: 0 };
+    active = { x0: p.x, y0: p.y, x: p.x, y: p.y, id: p.id, scroller: scrollerFor(p.target), carry: 0, last: 0, side: null, edgeT: 0, target: p.target };
+    // touch events keep going to the element the thumb first landed on, even after Reddit
+    // swaps the page and removes it, so listen there too (not only on the window)
+    p.target.addEventListener('touchmove', onMove, { passive: false });
+    p.target.addEventListener('touchend', end, { passive: false });
+    p.target.addEventListener('touchcancel', end, { passive: false });
     // no text selection or long-press menu while the stick is in use
     document.documentElement.style.setProperty('user-select', 'none', 'important');
     document.documentElement.style.setProperty('-webkit-user-select', 'none', 'important');
@@ -258,6 +279,8 @@
     if (!active) return;
     cancelAnimationFrame(active.raf);
     clearTimeout(active.edgeT);
+    const tg = active.target;
+    if (tg) { tg.removeEventListener('touchmove', onMove); tg.removeEventListener('touchend', end); tg.removeEventListener('touchcancel', end); }
     active = null;
     hideUi();
     document.documentElement.style.removeProperty('user-select');
@@ -283,7 +306,9 @@
     press.timer = setTimeout(start, HOLDS[S.hold]);
   }, { capture: true, passive: true });
 
-  window.addEventListener('touchmove', e => {
+  function onMove(e) {
+    if (e.__rls) return;      // already handled (heard on both the element and the window)
+    e.__rls = true;
     if (active && !active.cruise) {
       const t = touchOf(e, active.id);
       if (!t) return;
@@ -299,9 +324,12 @@
       const t = touchOf(e, press.id);
       if (t && Math.hypot(t.clientX - press.x, t.clientY - press.y) > MOVE_SLOP) { clearTimeout(press.timer); press = null; } // normal swipe
     }
-  }, { capture: true, passive: false });
+  }
+  window.addEventListener('touchmove', onMove, { capture: true, passive: false });
 
-  const end = e => {
+  function end(e) {
+    if (e.__rls) return;
+    e.__rls = true;
     if (press) { clearTimeout(press.timer); press = null; }
     if (stopTouch !== null && e.changedTouches && touchOf(e, stopTouch)) { stopTouch = null; if (!active) swallowClickUntil = Date.now() + 500; }
     if (active && !active.cruise && (!e.changedTouches || touchOf(e, active.id))) {
@@ -309,7 +337,7 @@
       const v = e.type === 'touchend' ? currentSpeed(active) : 0;
       if (v) cruise(v); else stop();
     }
-  };
+  }
   // let go while scrolling: carry on at the same speed until the next touch
   function cruise(v) {
     active.cruise = true;
