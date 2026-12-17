@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Lazy Scroll
 // @namespace    https://github.com/timmul-sudo/reddit-media-grid
-// @version      2.2.0
+// @version      2.3.0
 // @description  Thumb-stick scrolling for any website on a phone: hold your thumb still for a moment, then slide up or down; the further you slide, the faster it scrolls. Hold at the right of the circle to open what's under it (further right: forward), at the left to go back (further left: a menu for the link, picture, video or text under the stick); nudge sideways and back for the next or previous picture or post.
 // @match        *://*/*
 // @noframes
@@ -94,9 +94,26 @@
       armedUntil = Date.now() + ARM_MS;
       if (c.x0 != null) carried = { x0: c.x0, y0: c.y0 };
       clearCarry();
+      if (c.scrollY) restoreScroll(c.scrollY);
+      if (c.cv) { armedUntil = 0; carried = null; whenReady(() => { setTimeout(() => cruiseFrom(c), 0); }); }
       const tell = () => { if (armedUntil > Date.now() && !active) toast('Touch to keep scrolling'); };
       setTimeout(() => { if (document.body) tell(); else document.addEventListener('DOMContentLoaded', tell, { once: true }); }, 0);
     }
+  }
+  function whenReady(fn) { if (document.body) fn(); else document.addEventListener('DOMContentLoaded', fn, { once: true }); }
+  // put the new page where the preview was scrolled to (again after it finishes loading, as pages jump about)
+  function restoreScroll(y) {
+    const go = () => { if (window.scrollY < y - 2) window.scrollTo(0, y); };
+    whenReady(go);
+    window.addEventListener('load', () => { go(); setTimeout(go, 300); }, { once: true });
+  }
+  // keep cruising on the new page at the speed you let go at
+  function cruiseFrom(c) {
+    if (active || !enabled()) return;
+    active = { x0: c.x0, y0: c.y0, x: c.x0, y: c.y0, id: null, scroller: scrollerFor(document.body), carry: 0, last: 0, side: null, edgeT: 0, target: null };
+    drawUi();
+    cruise(c.cv);
+    active.raf = requestAnimationFrame(tick);
   }
   function arm(a) {
     armedUntil = Date.now() + ARM_MS;
@@ -125,12 +142,13 @@
 
   // what to scroll: the nearest scrollable box under the thumb, else the page
   function scrollerFor(el) {
-    for (let n = el; n && n !== document.body && n !== document.documentElement; n = n.parentElement || (n.getRootNode && n.getRootNode().host)) {
-      if (!(n instanceof Element)) continue;
-      const cs = getComputedStyle(n);
+    const d = (el && el.ownerDocument) || document;
+    for (let n = el; n && n !== d.body && n !== d.documentElement; n = n.parentElement || (n.getRootNode && n.getRootNode().host)) {
+      if (!n.tagName) continue;
+      const cs = (d.defaultView || window).getComputedStyle(n);
       if (/(auto|scroll)/.test(cs.overflowY) && n.scrollHeight > n.clientHeight + 20) return n;
     }
-    return document.scrollingElement || document.documentElement;
+    return d.scrollingElement || d.documentElement;
   }
 
   /* ---------------- on-screen stick ---------------- */
@@ -168,8 +186,9 @@
     const z = active.edgeT && ZONES[active.edgeZone];
     ui.knob.textContent = side ? (z ? z.icon : dx < 0 ? '\u25C0' : '\u25B6') : Math.abs(y - y0) <= DEAD_ZONE ? '' : goingDown ? '\u25BC' : '\u25B2';
     ui.knob.classList.toggle('edge', !!z);
-    ui.label.style.display = z ? 'block' : 'none';
-    if (z) ui.label.textContent = z.label;
+    const loading = active.frame && !active.frameReady;
+    ui.label.style.display = z || loading ? 'block' : 'none';
+    if (z) ui.label.textContent = z.label; else if (loading) ui.label.textContent = 'Loading\u2026';
     ui.line.style.display = side ? 'none' : 'block';
     ui.line.style.left = x0 + 'px';
     ui.line.style.top = Math.min(y0, y) + 'px';
@@ -198,7 +217,7 @@
     if (!active) return;
     const dt = Math.min(0.05, (now - (active.last || now)) / 1000);
     active.last = now;
-    const v = active.cruise ? active.cv : currentSpeed(active);
+    const v = active.frame && !active.frameReady ? 0 : active.cruise ? active.cv : currentSpeed(active);
     if (v) {
       active.carry += v * dt;
       const step = Math.trunc(active.carry);
@@ -231,7 +250,8 @@
     // at the edge: start (or keep) the hold-to-open countdown
     if (a.opened && Math.abs(dx) < DEAD_ZONE) a.opened = false;
     // which ring the thumb is in; moving to another ring starts its countdown again
-    const zone = a.opened ? null : zoneFor(dx, out);
+    let zone = a.opened ? null : zoneFor(dx, out);
+    if (a.frame && zone !== 'back') zone = null;   // previewing a page: only "back" (close the preview)
     if (zone) {
       if (zone !== a.edgeZone) {
         clearTimeout(a.edgeT);
@@ -241,7 +261,7 @@
           if (active !== a) return;
           a.side && (a.side.fired = true);
           if (zone === 'open') openUnderStick(a);
-          else if (zone === 'back') goHistory(a, -1);
+          else if (zone === 'back') { if (a.frame) closePreview(a); else goHistory(a, -1); }
           else if (zone === 'fwd') goHistory(a, 1);
           else openMenu(a);
         }, EDGE_HOLD);
@@ -251,7 +271,7 @@
     if (a.side && Math.abs(dx) < DEAD_ZONE) {
       const sd = a.side;
       a.side = null;
-      if (!sd.fired && Date.now() - sd.at < NUDGE_TIME && !flipGallery(a, sd.dir)) stepItem(a, S.reversed ? sd.dir < 0 : sd.dir > 0);
+      if (!a.frame && !sd.fired && Date.now() - sd.at < NUDGE_TIME && !flipGallery(a, sd.dir)) stepItem(a, S.reversed ? sd.dir < 0 : sd.dir > 0);
     }
   }
 
@@ -384,9 +404,86 @@
     try { if (navigator.vibrate) navigator.vibrate([10, 40, 10]); } catch (e) { /* ignore */ }
     swallowClickUntil = 0;
     arm(a);
+    // if the site doesn't handle the click itself (it would load a whole new page and your thumb
+    // would be lost), show that page in a preview over this one instead, so the same thumb keeps steering
+    const href = target.href && String(target.href);
+    let watch = null;
+    if (href && canPreview(target, href)) {
+      watch = e => {
+        window.removeEventListener('click', watch, false);
+        if (e.defaultPrevented || e.target !== target && !(e.composedPath && e.composedPath().includes(target))) return;
+        e.preventDefault();
+        openPreview(a, href);
+      };
+      window.addEventListener('click', watch, false);
+    }
     target.click();
+    if (watch) window.removeEventListener('click', watch, false);
     // the post's page may scroll in a different box: look again as it appears
-    rescan(a);
+    if (!a.frame) rescan(a);
+  }
+
+  /* ---------------- preview: a new page shown over this one while the thumb is still down ---------------- */
+  function canPreview(link, href) {
+    try {
+      const u = new URL(href, location.href);
+      if (u.origin !== location.origin || !/^https?:$/.test(u.protocol)) return false;   // other sites can't be steered inside a frame
+      if (u.pathname === location.pathname && u.search === location.search && u.hash) return false; // a jump within this page
+    } catch (e) { return false; }
+    const t = (link.getAttribute('target') || '').toLowerCase();
+    return !(t && t !== '_self' && t !== '_top') && !link.hasAttribute('download');
+  }
+  function openPreview(a, url) {
+    const f = document.createElement('iframe');
+    f.id = 'rls-preview';
+    f.style.cssText = 'position:fixed;inset:0;width:100vw;height:100vh;border:0;margin:0;z-index:2147483645;background:#fff;pointer-events:none';
+    f.src = url;
+    a.frame = f; a.frameUrl = url; a.frameReady = false;
+    (document.body || document.documentElement).appendChild(f);
+    const fail = () => { if (active === a && a.frame === f) { a.frameFailed = true; location.href = url; } };
+    // the page has to load inside the frame and be readable by us; if the site refuses (or it
+    // redirects to another site), just go there the normal way
+    const check = () => {
+      if (a.frame !== f) return;
+      let d = null;
+      try { d = f.contentDocument; } catch (e) { return fail(); }
+      if (!d) return fail();
+      if (d.URL !== 'about:blank' && d.body && d.readyState !== 'loading') {
+        a.frameReady = true;
+        a.scroller = scrollerFor(d.elementFromPoint(a.x0, a.y0) || d.body);
+        if (ui) drawUi();
+        return;
+      }
+      setTimeout(check, 100);
+    };
+    f.addEventListener('load', () => { if (!a.frameReady) { let d = null; try { d = f.contentDocument; } catch (e) { /* refused */ } if (!d || d.URL === 'about:blank') fail(); else check(); } });
+    setTimeout(check, 150);
+    setTimeout(() => { if (a.frame === f && !a.frameReady) fail(); }, 12000);
+    drawUi();
+  }
+  function closePreview(a) {
+    clearTimeout(a.edgeT); a.edgeT = 0; a.edgeZone = null;
+    a.opened = true; a.side = null;
+    if (a.frame) a.frame.remove();
+    a.frame = null; a.frameReady = false;
+    a.scroller = scrollerFor(underStick(a) || document.body);
+    try { if (navigator.vibrate) navigator.vibrate([10, 40, 10]); } catch (e) { /* ignore */ }
+    clearCarry(); armedUntil = 0;
+  }
+  // thumb lifted while previewing: go to the real page, at the same place, still cruising if you were
+  function commitPreview(a, v) {
+    const f = a.frame;
+    let url = a.frameUrl, y = 0;
+    try {
+      const d = f.contentDocument;
+      if (d && d.URL !== 'about:blank') { url = d.URL; if (a.scroller === d.scrollingElement) y = Math.round(d.scrollingElement.scrollTop); }
+    } catch (e) { /* ignore */ }
+    const c = JSON.stringify({ t: Date.now(), x0: a.x0, y0: a.y0, scrollY: y, cv: v || 0 });
+    try { sessionStorage.setItem('rls_carry', c); } catch (e) { /* ignore */ }
+    try { GM_setValue('rls_carry', c); } catch (e) { /* ignore */ }
+    a.frame = null;           // leave the preview showing until the real page replaces it
+    a.committed = true;
+    location.href = url;
   }
   // hold at the left edge: back; at the far right: forward (the browser's own buttons)
   function goHistory(a, dir) {
@@ -402,7 +499,7 @@
   function rescan(a) {
     let n = 0;
     const look = () => {
-      if (active !== a) return;
+      if (active !== a || a.frame) return;
       const el = underStick(a);
       if (el) a.scroller = scrollerFor(el);
       if (++n < 12) setTimeout(look, 250);
@@ -600,7 +697,11 @@
   }
   function stop() {
     if (!active) return;
-    const wasOpened = !!active.opened;
+    if (active.frame) {        // still previewing when the stick ends: go to that page for real
+      if (active.frameReady) commitPreview(active, 0);
+      else { const u = active.frameUrl; active.frame = null; if (!active.frameFailed) location.href = u; }
+    }
+    const wasOpened = !!(active.opened || active.committed || active.frameFailed);
     cancelAnimationFrame(active.raf);
     clearTimeout(active.edgeT);
     const tg = active.target;
@@ -691,6 +792,7 @@
   const pointerEnd = e => {
     if (!active || !active.viaPointer || active.cruise || e.pointerType !== 'touch') return;
     const v = e.type === 'pointerup' ? currentSpeed(active) : 0;
+    if (active.frame && active.frameReady) { commitPreview(active, v); stop(); return; }
     if (v) cruise(v); else stop();
   };
   window.addEventListener('pointerup', pointerEnd, true);
@@ -704,6 +806,7 @@
     if (active && !active.cruise && (!e.changedTouches || touchOf(e, active.id))) {
       e.preventDefault();
       const v = e.type === 'touchend' ? currentSpeed(active) : 0;
+      if (active.frame && active.frameReady) { commitPreview(active, v); stop(); return; }
       if (v) cruise(v); else stop();
     }
   }
