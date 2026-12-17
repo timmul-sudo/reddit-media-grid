@@ -1,9 +1,10 @@
 // ==UserScript==
-// @name         Reddit Lazy Scroll
+// @name         Lazy Scroll
 // @namespace    https://github.com/timmul-sudo/reddit-media-grid
-// @version      1.6.0
-// @description  Thumb-stick scrolling for Reddit on a phone: hold your thumb still for a moment, then slide up or down; the further you slide, the faster it scrolls. Hold at the right of the circle to open the post (further right: forward), at the left to go back (further left: a menu for the link, picture, video or text under the stick); nudge sideways and back to flip through a gallery.
-// @match        https://*.reddit.com/*
+// @version      2.0.0
+// @description  Thumb-stick scrolling for any website on a phone: hold your thumb still for a moment, then slide up or down; the further you slide, the faster it scrolls. Hold at the right of the circle to open what's under it (further right: forward), at the left to go back (further left: a menu for the link, picture, video or text under the stick); nudge sideways and back for the next or previous picture or post.
+// @match        *://*/*
+// @noframes
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_registerMenuCommand
@@ -22,10 +23,18 @@
   const S = Object.assign({ on: true, speed: 'normal', hold: 'normal', reversed: true }, (() => {
     try { return JSON.parse(GM_getValue('rls_settings', '{}')); } catch (e) { return {}; }
   })());
+  if (!Array.isArray(S.offSites)) S.offSites = [];
   const save = () => GM_setValue('rls_settings', JSON.stringify(S));
+  const SITE = location.hostname.replace(/^www\./, '');
+  const offHere = () => S.offSites.includes(SITE);
+  const enabled = () => S.on && !offHere();
   const cycle = (obj, cur) => { const k = Object.keys(obj); return k[(k.indexOf(cur) + 1) % k.length]; };
   function menus() {
     GM_registerMenuCommand(`Lazy scroll: ${S.on ? 'ON' : 'OFF'} (tap to switch)`, () => { S.on = !S.on; save(); toast('Lazy scroll ' + (S.on ? 'on' : 'off')); });
+    GM_registerMenuCommand(`Lazy scroll on ${SITE}: ${offHere() ? 'OFF' : 'ON'} (tap to switch)`, () => {
+      if (offHere()) S.offSites = S.offSites.filter(h => h !== SITE); else S.offSites.push(SITE);
+      save(); stop(); toast(`Lazy scroll ${offHere() ? 'off' : 'on'} for ${SITE}`);
+    });
     GM_registerMenuCommand(`Lazy scroll speed: ${S.speed} (tap to change)`, () => { S.speed = cycle(SPEEDS, S.speed); save(); toast('Lazy scroll speed: ' + S.speed); });
     GM_registerMenuCommand(`Lazy scroll hold time: ${S.hold} (tap to change)`, () => { S.hold = cycle(HOLDS, S.hold); save(); toast('Hold time: ' + S.hold); });
     GM_registerMenuCommand(`Lazy scroll direction: ${S.reversed ? 'drag (thumb up = scroll down)' : 'stick (thumb up = scroll up)'} (tap to switch)`, () => { S.reversed = !S.reversed; save(); toast(S.reversed ? 'Thumb up scrolls down' : 'Thumb up scrolls up'); });
@@ -77,7 +86,7 @@
 
   // things the long press must not take over
   const excluded = el => !!(el && el.closest && el.closest(
-    'input, textarea, select, [contenteditable=""], [contenteditable="true"], #rsv-host, #rsv-launcher, #rls-menu, video, iframe'));
+    'input, textarea, select, [contenteditable=""], [contenteditable="true"], #rsv-host, #rsv-launcher, #rls-menu, video, iframe, canvas, [role="application"]'));
 
   // what to scroll: the nearest scrollable box under the thumb, else the page
   function scrollerFor(el) {
@@ -207,7 +216,7 @@
     if (a.side && Math.abs(dx) < DEAD_ZONE) {
       const sd = a.side;
       a.side = null;
-      if (!sd.fired && Date.now() - sd.at < NUDGE_TIME) flipGallery(a, sd.dir);
+      if (!sd.fired && Date.now() - sd.at < NUDGE_TIME && !flipGallery(a, sd.dir)) stepItem(a, S.reversed ? sd.dir < 0 : sd.dir > 0);
     }
   }
 
@@ -229,15 +238,103 @@
     return null;
   }
 
-  // the post (or else the link) under the stick
+  /* ---------------- items: the posts / results / comments a page is made of ---------------- */
+  const IS_REDDIT = /(^|\.)reddit\.com$/.test(location.hostname);
+  const REDDIT_POST = 'shreddit-post, .thing.link, [data-testid="post-container"]';
+  const wide = r => r.width >= innerWidth * 0.5 && r.height >= 40 && r.height <= innerHeight * 3;
+  const sig = n => {
+    const c = n.classList && [...n.classList].find(x => !/^(is-|has-|active|selected|hover|focus)/.test(x));
+    return n.tagName.toLowerCase() + (c ? '.' + CSS.escape(c) : '');
+  };
+  // how many of an element's siblings look like it
+  function twins(n) {
+    const p = n.parentElement;
+    if (!p) return 0;
+    const me = sig(n);
+    let k = 0;
+    for (const c of p.children) if (c !== n && sig(c) === me) k++;
+    return k;
+  }
+  // the item under the stick: Reddit's post, else an <article>, else the lowest wide block
+  // that repeats (two or more look-alike siblings), like a search result or a tweet
+  function itemFor(el) {
+    if (!el) return null;
+    if (IS_REDDIT) { const p = closestAcross(el, REDDIT_POST); if (p) return p; }
+    const art = closestAcross(el, 'article, [role="article"]');
+    if (art && wide(art.getBoundingClientRect())) return art;
+    for (let n = el; n && n !== document.body && n !== document.documentElement; n = up(n)) {
+      if (!(n instanceof Element)) continue;
+      if (wide(n.getBoundingClientRect()) && twins(n) >= 2) return n;
+    }
+    return null;
+  }
+  // all the items like this one on the page, top to bottom
+  function itemsLike(item) {
+    let sel = sig(item);
+    if (item.matches('article')) sel = 'article';
+    else if (item.matches('[role="article"]')) sel = '[role="article"]';
+    else if (IS_REDDIT && item.matches(REDDIT_POST)) sel = REDDIT_POST;
+    const root = item.getRootNode && item.getRootNode().querySelectorAll ? item.getRootNode() : document;
+    return [...root.querySelectorAll(sel)]
+      .filter(n => !n.parentElement || !n.parentElement.closest(sel) || n === item || sel === sig(item)) // outermost ones, except look-alike blocks
+      .map(n => ({ n, r: n.getBoundingClientRect() }))
+      .filter(o => o.r.width >= innerWidth * 0.4 && o.r.height >= 20)
+      .sort((p, q) => p.r.top - q.r.top);
+  }
+  // height of a header stuck to the top of the screen, so items don't snap underneath it
+  function topCover() {
+    let n = document.elementFromPoint(innerWidth / 2, 2);
+    for (; n && n !== document.body && n !== document.documentElement; n = n.parentElement) {
+      const pos = getComputedStyle(n).position;
+      if (pos === 'fixed' || pos === 'sticky') {
+        const r = n.getBoundingClientRect();
+        return r.top <= 2 && r.bottom < innerHeight * 0.3 ? r.bottom : 0;
+      }
+    }
+    return 0;
+  }
+  // snap the next / previous item to the top of the screen
+  function stepItem(a, next) {
+    const item = itemFor(underStick(a));
+    if (!item) return false;
+    const list = itemsLike(item);
+    if (list.length < 2) return false;
+    const line = topCover() + 6;
+    let target;
+    if (next) target = list.find(o => o.r.top > line + 24);  // skip one that is already (nearly) at the top
+    else {
+      const cur = list.find(o => o.r.bottom > line);
+      // halfway through an item: back to its top first
+      target = cur && cur.r.top < line - 20 ? cur : [...list].reverse().find(o => o.r.top < line - 4);
+    }
+    if (!target) return false;
+    const by = target.r.top - line + 2;
+    const sc = scrollerFor(target.n);
+    if (sc === document.scrollingElement || sc === document.documentElement) window.scrollBy({ top: by, behavior: 'smooth' });
+    else sc.scrollBy({ top: by, behavior: 'smooth' });
+    pulse();
+    return true;
+  }
+
+  // the link to open for what's under the stick
   function linkFor(el) {
-    const post = closestAcross(el, 'shreddit-post, article, .thing, [data-testid="post-container"]');
-    if (post) {
-      const a = post.querySelector('a[slot="full-post-link"]') || post.querySelector('a[href*="/comments/"]') || post.querySelector('a.title');
-      if (a) return { a, post: true };
+    if (IS_REDDIT) {
+      const post = closestAcross(el, REDDIT_POST + ', article');
+      if (post) {
+        const a = post.querySelector('a[slot="full-post-link"]') || post.querySelector('a[href*="/comments/"]') || post.querySelector('a.title');
+        if (a) return { a, post: true };
+      }
     }
     const a = closestAcross(el, 'a[href]');
-    return a ? { a, post: false } : null;
+    if (a) return { a, post: false };
+    // not on a link: the item's main link (the one in its heading, else its first proper one)
+    const item = itemFor(el);
+    if (item) {
+      const m = item.querySelector('h1 a[href], h2 a[href], h3 a[href], h4 a[href], a[href] h1, a[href] h2, a[href] h3') ||
+        [...item.querySelectorAll('a[href]')].find(x => (x.textContent || '').trim().length >= 12 && !/^(javascript:|#)/.test(x.getAttribute('href')));
+      if (m) return { a: m.closest('a[href]') || m, post: true };
+    }
+    return null;
   }
 
   // open the post under the stick, as if you'd tapped it
@@ -283,7 +380,7 @@
     // like swiping: nudge left = next picture (with the reversed direction setting), right = previous
     const next = S.reversed ? dir < 0 : dir > 0;
     const el = underStick(a);
-    if (!el) return;
+    if (!el) return false;
     // Reddit's gallery: press its own next / previous button
     const gal = closestAcross(el, 'gallery-carousel, shreddit-gallery-carousel, [class*="gallery"], [data-testid*="gallery"]');
     if (gal) {
@@ -291,19 +388,20 @@
       const want = next ? /next/i : /prev/i;
       for (const r of roots) {
         const b = [...r.querySelectorAll('button, [role="button"]')].find(x => want.test((x.getAttribute('aria-label') || '') + ' ' + (x.getAttribute('slot') || '') + ' ' + (x.className || '')));
-        if (b) { b.click(); pulse(); return; }
+        if (b) { b.click(); pulse(); return true; }
       }
     }
     // anything else that scrolls sideways (a carousel): move it by one picture
-    for (let n = el; n; n = up(n)) {
+    for (let n = el; n && n !== document.body && n !== document.documentElement; n = up(n)) {
       if (!(n instanceof Element)) continue;
       const cs = getComputedStyle(n);
       if (/(auto|scroll)/.test(cs.overflowX) && n.scrollWidth > n.clientWidth + 20) {
         n.scrollBy({ left: (next ? 1 : -1) * n.clientWidth, behavior: 'smooth' });
         pulse();
-        return;
+        return true;
       }
     }
+    return false;
   }
   function pulse() { try { if (navigator.vibrate) navigator.vibrate(8); } catch (e) { /* ignore */ } }
 
@@ -491,7 +589,7 @@
       swallowClickUntil = Date.now() + 800;
       return;
     }
-    if (!S.on) return;
+    if (!enabled()) return;
     // the thumb that opened a post lost its touch (new page): this touch carries on straight away
     if (active && active.opened && !active.cruise) stop();
     if (!active && armedUntil > Date.now() && e.touches.length === 1 && !excluded(e.target)) {
@@ -574,7 +672,7 @@
   window.addEventListener('touchcancel', end, { capture: true, passive: false });
 
   // stop the long-press menu / text selection, and the tap that letting go would cause
-  window.addEventListener('contextmenu', e => { if (active || (press && S.on)) { e.preventDefault(); e.stopPropagation(); } }, true);
+  window.addEventListener('contextmenu', e => { if (active || (press && enabled())) { e.preventDefault(); e.stopPropagation(); } }, true);
   window.addEventListener('selectstart', e => { if (active) e.preventDefault(); }, true);
   window.addEventListener('click', e => {
     if (inMenu(e)) return;
