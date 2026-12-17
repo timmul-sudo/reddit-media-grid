@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Reddit Lazy Scroll
 // @namespace    https://github.com/timmul-sudo/reddit-media-grid
-// @version      1.1.0
+// @version      1.2.0
 // @description  Thumb-stick scrolling for Reddit on a phone: hold your thumb still for a moment, then slide up or down; the further you slide, the faster it scrolls. Hold at the side of the circle to open the post; nudge sideways and back to flip through a gallery.
 // @match        https://*.reddit.com/*
 // @grant        GM_getValue
@@ -50,6 +50,7 @@
   let press = null;     // { x, y, id, target, timer }
   let active = null;    // { x0, y0, y, scroller, raf, last }
   let swallowClickUntil = 0;
+  let stopTouch = null; // the touch that stopped cruising
 
   // things the long press must not take over
   const excluded = el => !!(el && el.closest && el.closest(
@@ -72,15 +73,17 @@
     host.id = 'rls-host';
     host.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483646;display:none';
     const sh = host.attachShadow({ mode: 'open' });
-    sh.innerHTML = `<style>
+    sh.innerHTML = `<div class="w"><style>
       .base{position:fixed;width:84px;height:84px;margin:-42px 0 0 -42px;border-radius:50%;border:2px solid #fff8;background:#0004;box-shadow:0 0 0 1px #0003}
       .zone{position:fixed;width:${DEAD_ZONE * 2}px;height:${DEAD_ZONE * 2}px;margin:-${DEAD_ZONE}px 0 0 -${DEAD_ZONE}px;border-radius:50%;background:#fff3}
       .line{position:fixed;width:3px;margin-left:-1.5px;background:linear-gradient(#ff4500,#ff4500cc);border-radius:2px}
       .knob{position:fixed;width:44px;height:44px;margin:-22px 0 0 -22px;border-radius:50%;background:#ff4500;box-shadow:0 2px 10px #0008;display:grid;place-items:center;color:#fff;font:700 18px system-ui,sans-serif}
+      .cruise .base,.cruise .zone,.cruise .line{display:none}
+      .cruise .knob{opacity:.75;width:36px;height:36px;margin:-18px 0 0 -18px;font-size:15px}
       .knob.edge{background:conic-gradient(#fff calc(var(--p) * 1%), #ff4500 0);box-shadow:0 0 0 3px #ff4500,0 2px 10px #0008}
-    </style><div class="base"></div><div class="zone"></div><div class="line"></div><div class="knob"></div>`;
+    </style><div class="base"></div><div class="zone"></div><div class="line"></div><div class="knob"></div></div>`;
     (document.body || document.documentElement).appendChild(host);
-    return { host, base: sh.querySelector('.base'), zone: sh.querySelector('.zone'), line: sh.querySelector('.line'), knob: sh.querySelector('.knob') };
+    return { host, wrap: sh.querySelector('.w'), base: sh.querySelector('.base'), zone: sh.querySelector('.zone'), line: sh.querySelector('.line'), knob: sh.querySelector('.knob') };
   }
   function drawUi() {
     if (!ui || !ui.host.isConnected) ui = buildUi();
@@ -100,7 +103,7 @@
     ui.line.style.top = Math.min(y0, y) + 'px';
     ui.line.style.height = Math.abs(y - y0) + 'px';
   }
-  function hideUi() { if (ui) ui.host.style.display = 'none'; }
+  function hideUi() { if (ui) { ui.host.style.display = 'none'; ui.wrap.classList.remove('cruise'); } }
 
   let toastEl = null, toastT = 0;
   function toast(msg) {
@@ -114,21 +117,30 @@
   }
 
   /* ---------------- scrolling loop ---------------- */
+  function currentSpeed(a) {
+    const dx = a.x - a.x0, dy = a.y - a.y0;
+    const sideways = Math.abs(dx) > DEAD_ZONE && Math.abs(dx) > Math.abs(dy);
+    return sideways ? 0 : speedFor(dy) * (S.reversed ? -1 : 1);
+  }
   function tick(now) {
     if (!active) return;
     const dt = Math.min(0.05, (now - (active.last || now)) / 1000);
     active.last = now;
-    const dx = active.x - active.x0, dy = active.y - active.y0;
-    const sideways = Math.abs(dx) > DEAD_ZONE && Math.abs(dx) > Math.abs(dy);
-    const v = sideways ? 0 : speedFor(dy) * (S.reversed ? -1 : 1);
+    const v = active.cruise ? active.cv : currentSpeed(active);
     if (v) {
       active.carry += v * dt;
       const step = Math.trunc(active.carry);
       if (step) {
         active.carry -= step;
         const sc = active.scroller;
-        if (sc === document.scrollingElement || sc === document.documentElement) window.scrollBy(0, step);
-        else sc.scrollTop += step;
+        const page = sc === document.scrollingElement || sc === document.documentElement;
+        const before = page ? window.scrollY : sc.scrollTop;
+        if (page) window.scrollBy(0, step); else sc.scrollTop += step;
+        // cruising and the page can't go any further (top or bottom): stop
+        if (active.cruise) {
+          if ((page ? window.scrollY : sc.scrollTop) === before) { if (++active.stuck > 8) { stop(); return; } }
+          else active.stuck = 0;
+        }
       }
     }
     if (active.edgeT && ui) { ui.knob.style.setProperty('--p', Math.min(100, (now - (active.edgeAtPerf || (active.edgeAtPerf = now))) / EDGE_HOLD * 100)); }
@@ -258,7 +270,11 @@
 
   window.addEventListener('touchstart', e => {
     if (!S.on) return;
-    if (active) { stop(); return; }              // a second finger ends it
+    if (active && active.cruise) {
+      stop();
+      stopTouch = e.changedTouches[0] && e.changedTouches[0].identifier; // a tap to stop doesn't open what's under it
+      swallowClickUntil = 0;
+    } else if (active) { stop(); return; }       // a second finger ends it
     if (e.touches.length !== 1) { clearTimeout(press && press.timer); press = null; return; }
     if (excluded(e.target) || document.fullscreenElement) return;
     const t = e.touches[0];
@@ -268,7 +284,7 @@
   }, { capture: true, passive: true });
 
   window.addEventListener('touchmove', e => {
-    if (active) {
+    if (active && !active.cruise) {
       const t = touchOf(e, active.id);
       if (!t) return;
       e.preventDefault();                          // the page doesn't pan itself while you steer
@@ -287,8 +303,29 @@
 
   const end = e => {
     if (press) { clearTimeout(press.timer); press = null; }
-    if (active && (!e.changedTouches || touchOf(e, active.id))) { e.preventDefault(); stop(); }
+    if (stopTouch !== null && e.changedTouches && touchOf(e, stopTouch)) { stopTouch = null; if (!active) swallowClickUntil = Date.now() + 500; }
+    if (active && !active.cruise && (!e.changedTouches || touchOf(e, active.id))) {
+      e.preventDefault();
+      const v = e.type === 'touchend' ? currentSpeed(active) : 0;
+      if (v) cruise(v); else stop();
+    }
   };
+  // let go while scrolling: carry on at the same speed until the next touch
+  function cruise(v) {
+    active.cruise = true;
+    active.cv = v;
+    active.stuck = 0;
+    clearTimeout(active.edgeT); active.edgeT = 0;
+    swallowClickUntil = Date.now() + 500;
+    document.documentElement.style.removeProperty('user-select');
+    document.documentElement.style.removeProperty('-webkit-user-select');
+    if (ui) {
+      ui.wrap.classList.add('cruise');
+      ui.knob.style.left = active.x0 + 'px';
+      ui.knob.textContent = v > 0 ? '\u25BC' : '\u25B2';
+      ui.knob.classList.remove('edge');
+    }
+  }
   window.addEventListener('touchend', end, { capture: true, passive: false });
   window.addEventListener('touchcancel', end, { capture: true, passive: false });
 
