@@ -1,4 +1,13 @@
 # reddit-media-grid
+
+## Reddit Swipe Viewer
+
+A TikTok-style viewer for subreddit pictures, galleries and videos, with 4-up mode, autoplay, Listen mode and downloads. It runs only on its own page (not on reddit.com):
+
+Viewer: https://timmul-sudo.github.io/reddit-media-grid/
+
+Install the userscript (Tampermonkey): https://timmul-sudo.github.io/reddit-media-grid/reddit-swipe-viewer.user.js
+
 ## Reddit Lazy Scroll (separate script)
 
 Thumb-stick scrolling for Reddit on a phone. Hold your thumb still for a moment until the stick appears, then slide: the further from where you pressed, the faster it scrolls (thumb up scrolls down, like dragging; switchable). Let go to stop. A quick swipe still scrolls normally, and a tap still opens posts.

@@ -1,12 +1,11 @@
 // ==UserScript==
 // @name         Reddit Swipe Viewer
 // @namespace    reddit-swipe-viewer
-// @version      2.15.0
+// @version      3.0.0
 // @homepageURL  https://github.com/timmul-sudo/reddit-media-grid
 // @updateURL    https://timmul-sudo.github.io/reddit-media-grid/reddit-swipe-viewer.user.js
 // @downloadURL  https://timmul-sudo.github.io/reddit-media-grid/reddit-swipe-viewer.user.js
-// @description  Swipe through images, galleries and videos from any subreddit, on reddit.com or on your own viewer page. Sort, autoplay, 4-up, full screen, rotation and downloads.
-// @match        https://*.reddit.com/*
+// @description  Swipe through images, galleries and videos from any subreddit on your own viewer page. Sort, autoplay, 4-up, full screen, rotation and downloads.
 // @match        https://*.github.io/*
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue
@@ -24,11 +23,11 @@
 (function () {
   'use strict';
   if (window.top !== window.self) return;
-  // Runs in two places: reddit.com, and your own viewer page (a page carrying <meta name="rsv-host">).
-  // On your own page, Reddit's page restrictions don't apply, so e.g. RedGifs sound works.
-  const ON_REDDIT = /(^|\.)reddit\.com$/i.test(location.hostname);
-  const IS_HOST = !ON_REDDIT && !!document.querySelector('meta[name="rsv-host"]');
-  if (!ON_REDDIT && !IS_HOST) return; // any other github.io page: do nothing
+  // Runs only on your own viewer page (a page carrying <meta name="rsv-host">), where Reddit's
+  // page restrictions don't apply (so e.g. RedGifs sound works). It no longer runs on reddit.com.
+  const ON_REDDIT = false;
+  const IS_HOST = !!document.querySelector('meta[name="rsv-host"]');
+  if (!IS_HOST) return; // any other github.io page: do nothing
 
   /* ------------------------------------------------------------------ *
    * Settings
@@ -2307,7 +2306,6 @@
     toggle('hideNsfw', 'Hide NSFW posts');
     toggle('soundFollow', '4-up: when a video with sound ends, move the sound to the newest tile with sound');
     toggle('startMulti', 'Open in 4-up (split) mode');
-    toggle('autoOpenApp', 'Open the viewer straight away when Reddit is launched as an app');
     {
       const b = el('button', null, 'Sound check (for troubleshooting)');
       b.addEventListener('click', () => { hideSheet(); showDiag(); });
@@ -3554,34 +3552,5 @@
   }
 
   let launcher;
-  function addLauncher() {
-    if (launcher && launcher.isConnected) return;
-    launcher = document.createElement('div');
-    launcher.id = 'rsv-launcher';
-    launcher.style.cssText = 'position:fixed;right:14px;bottom:96px;z-index:2147483645;';
-    const sr = launcher.attachShadow({ mode: 'open' });
-    const b = document.createElement('button');
-    b.textContent = '\u25b6 Swipe';
-    b.title = 'Open Swipe Viewer';
-    b.style.cssText = 'all:initial;cursor:pointer;font:700 14px system-ui,sans-serif;color:#fff;background:#ff4500;padding:11px 16px;border-radius:999px;box-shadow:0 4px 14px rgba(0,0,0,.35);';
-    b.addEventListener('click', openViewer);
-    sr.appendChild(b);
-    document.documentElement.appendChild(launcher);
-  }
-
-  if (IS_HOST) { hostStart(); return; }
-
-  addLauncher();
-  setInterval(addLauncher, 2000);
-
-  // Open by itself when Reddit runs as a home-screen app, or when the address ends in #swipe
-  const standalone = ['standalone', 'fullscreen', 'minimal-ui'].some(m => window.matchMedia && matchMedia(`(display-mode: ${m})`).matches);
-  if (/^#swipe\b/i.test(location.hash) || (standalone && S.autoOpenApp)) {
-    setTimeout(() => {
-      openViewer(true);
-      st.fsOnTap = true;
-      toast('Tap anywhere for full screen');
-    }, 300);
-  }
-  if (typeof GM_registerMenuCommand === 'function') GM_registerMenuCommand('Open Swipe Viewer', openViewer);
+  hostStart();
 })();
