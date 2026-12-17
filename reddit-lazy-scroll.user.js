@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Lazy Scroll
 // @namespace    https://github.com/timmul-sudo/reddit-media-grid
-// @version      2.1.0
+// @version      2.2.0
 // @description  Thumb-stick scrolling for any website on a phone: hold your thumb still for a moment, then slide up or down; the further you slide, the faster it scrolls. Hold at the right of the circle to open what's under it (further right: forward), at the left to go back (further left: a menu for the link, picture, video or text under the stick); nudge sideways and back for the next or previous picture or post.
 // @match        *://*/*
 // @noframes
@@ -76,25 +76,40 @@
   const ARM_MS = 6000;
   let armedUntil = 0;
   let carried = null;   // where the stick was on the last page: { x0, y0 }
-  try {
-    const raw = GM_getValue('rls_carry', 0);
-    const c = typeof raw === 'string' ? JSON.parse(raw) : { t: +raw };
-    if (c && c.t && Date.now() - c.t < 8000) {
+  // the hand-over is written two ways: the tab's own storage (instant, same site) and
+  // Tampermonkey's (works across sites, but may not be saved if the page leaves quickly)
+  const readCarry = () => {
+    const out = [];
+    try { out.push(JSON.parse(sessionStorage.getItem('rls_carry') || 'null')); } catch (e) { /* ignore */ }
+    try { const raw = GM_getValue('rls_carry', 0); out.push(typeof raw === 'string' ? JSON.parse(raw) : { t: +raw }); } catch (e) { /* ignore */ }
+    return out.filter(c => c && c.t && Date.now() - c.t < 10000).sort((p, q) => q.t - p.t)[0] || null;
+  };
+  const clearCarry = () => {
+    try { sessionStorage.removeItem('rls_carry'); } catch (e) { /* ignore */ }
+    try { GM_setValue('rls_carry', 0); } catch (e) { /* ignore */ }
+  };
+  {
+    const c = readCarry();
+    if (c) {
       armedUntil = Date.now() + ARM_MS;
       if (c.x0 != null) carried = { x0: c.x0, y0: c.y0 };
-      GM_setValue('rls_carry', 0);
+      clearCarry();
+      const tell = () => { if (armedUntil > Date.now() && !active) toast('Touch to keep scrolling'); };
+      setTimeout(() => { if (document.body) tell(); else document.addEventListener('DOMContentLoaded', tell, { once: true }); }, 0);
     }
-  } catch (e) { /* ignore */ }
+  }
   function arm(a) {
     armedUntil = Date.now() + ARM_MS;
-    try { GM_setValue('rls_carry', JSON.stringify({ t: Date.now(), x0: a.x0, y0: a.y0 })); } catch (e) { /* ignore */ }
+    const v = JSON.stringify({ t: Date.now(), x0: a.x0, y0: a.y0 });
+    try { sessionStorage.setItem('rls_carry', v); } catch (e) { /* ignore */ }
+    try { GM_setValue('rls_carry', v); } catch (e) { /* ignore */ }
   }
   // a new page has loaded but the thumb that opened it never left the screen: if the browser
   // still tells this page about that thumb moving, pick it up with the stick where it was
   function adopt(x, y, target, id) {
     if (active || press || !carried || armedUntil < Date.now() || !enabled()) return false;
     armedUntil = 0;
-    try { GM_setValue('rls_carry', 0); } catch (e) { /* ignore */ }
+    clearCarry();
     press = { x: carried.x0, y: carried.y0, id, target };
     carried = null;
     start();
@@ -596,7 +611,7 @@
     document.documentElement.style.removeProperty('-webkit-user-select');
     try { window.getSelection().removeAllRanges(); } catch (e) { /* ignore */ }
     swallowClickUntil = Date.now() + 500; // letting go mustn't open the post under your thumb
-    if (!wasOpened) { armedUntil = 0; try { GM_setValue('rls_carry', 0); } catch (e) { /* ignore */ } }
+    if (!wasOpened) { armedUntil = 0; clearCarry(); }
   }
 
   const touchOf = (e, id) => { for (const t of e.changedTouches) if (t.identifier === id) return t; return null; };
@@ -614,7 +629,7 @@
     if (active && active.opened && !active.cruise) stop();
     if (!active && armedUntil > Date.now() && e.touches.length === 1 && !excluded(e.target)) {
       armedUntil = 0; carried = null;
-      try { GM_setValue('rls_carry', 0); } catch (er) { /* ignore */ }
+      clearCarry();
       const t = e.touches[0];
       clearTimeout(press && press.timer);
       press = { x: t.clientX, y: t.clientY, id: t.identifier, target: e.target };
@@ -652,7 +667,7 @@
       // still hearing this thumb well after a post opened: the page didn't reload, no need for the quick restart
       if (active.openedAt && Date.now() - active.openedAt > 1200 && armedUntil) {
         armedUntil = 0; active.openedAt = 0;
-        try { GM_setValue('rls_carry', 0); } catch (er) { /* ignore */ }
+        clearCarry();
       }
       sideMoves();
       drawUi();
