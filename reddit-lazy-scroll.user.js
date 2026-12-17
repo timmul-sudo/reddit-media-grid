@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Reddit Lazy Scroll
 // @namespace    https://github.com/timmul-sudo/reddit-media-grid
-// @version      1.0.0
-// @description  Thumb-stick scrolling for Reddit on a phone: hold your thumb still for a moment, then slide up or down. The further you slide from where you pressed, the faster it scrolls. Let go to stop.
+// @version      1.1.0
+// @description  Thumb-stick scrolling for Reddit on a phone: hold your thumb still for a moment, then slide up or down; the further you slide, the faster it scrolls. Hold at the side of the circle to open the post; nudge sideways and back to flip through a gallery.
 // @match        https://*.reddit.com/*
 // @grant        GM_getValue
 // @grant        GM_setValue
@@ -18,7 +18,7 @@
   /* ---------------- settings ---------------- */
   const SPEEDS = { slow: 0.6, normal: 1, fast: 1.7 };
   const HOLDS = { short: 300, normal: 400, long: 600 };
-  const S = Object.assign({ on: true, speed: 'normal', hold: 'normal' }, (() => {
+  const S = Object.assign({ on: true, speed: 'normal', hold: 'normal', reversed: true }, (() => {
     try { return JSON.parse(GM_getValue('rls_settings', '{}')); } catch (e) { return {}; }
   })());
   const save = () => GM_setValue('rls_settings', JSON.stringify(S));
@@ -27,6 +27,7 @@
     GM_registerMenuCommand(`Lazy scroll: ${S.on ? 'ON' : 'OFF'} (tap to switch)`, () => { S.on = !S.on; save(); toast('Lazy scroll ' + (S.on ? 'on' : 'off')); });
     GM_registerMenuCommand(`Lazy scroll speed: ${S.speed} (tap to change)`, () => { S.speed = cycle(SPEEDS, S.speed); save(); toast('Lazy scroll speed: ' + S.speed); });
     GM_registerMenuCommand(`Lazy scroll hold time: ${S.hold} (tap to change)`, () => { S.hold = cycle(HOLDS, S.hold); save(); toast('Hold time: ' + S.hold); });
+    GM_registerMenuCommand(`Lazy scroll direction: ${S.reversed ? 'drag (thumb up = scroll down)' : 'stick (thumb up = scroll up)'} (tap to switch)`, () => { S.reversed = !S.reversed; save(); toast(S.reversed ? 'Thumb up scrolls down' : 'Thumb up scrolls up'); });
   }
   try { menus(); } catch (e) { /* menu not available */ }
 
@@ -34,6 +35,10 @@
   const MOVE_SLOP = 10;    // px your thumb may wander while holding before it counts as a normal swipe
   const DEAD_ZONE = 14;    // px around the press point where nothing scrolls
   const MAX_SPEED = 7000;  // px per second
+  const EDGE = 36;         // px sideways that counts as "at the edge of the circle"
+  const EDGE_HOLD = 550;   // ms to hold at the edge before the post opens
+  const NUDGE = 22;        // px sideways (and back) that flips a gallery
+  const NUDGE_TIME = 600;  // ms the nudge may take
   // speed grows faster than distance, so small moves give fine control and big ones fly
   const speedFor = d => {
     const a = Math.abs(d) - DEAD_ZONE;
@@ -72,6 +77,7 @@
       .zone{position:fixed;width:${DEAD_ZONE * 2}px;height:${DEAD_ZONE * 2}px;margin:-${DEAD_ZONE}px 0 0 -${DEAD_ZONE}px;border-radius:50%;background:#fff3}
       .line{position:fixed;width:3px;margin-left:-1.5px;background:linear-gradient(#ff4500,#ff4500cc);border-radius:2px}
       .knob{position:fixed;width:44px;height:44px;margin:-22px 0 0 -22px;border-radius:50%;background:#ff4500;box-shadow:0 2px 10px #0008;display:grid;place-items:center;color:#fff;font:700 18px system-ui,sans-serif}
+      .knob.edge{background:conic-gradient(#fff calc(var(--p) * 1%), #ff4500 0);box-shadow:0 0 0 3px #ff4500,0 2px 10px #0008}
     </style><div class="base"></div><div class="zone"></div><div class="line"></div><div class="knob"></div>`;
     (document.body || document.documentElement).appendChild(host);
     return { host, base: sh.querySelector('.base'), zone: sh.querySelector('.zone'), line: sh.querySelector('.line'), knob: sh.querySelector('.knob') };
@@ -79,10 +85,17 @@
   function drawUi() {
     if (!ui || !ui.host.isConnected) ui = buildUi();
     const { x0, y0, y } = active;
+    const dx = active.x - x0;
+    const side = Math.abs(dx) > DEAD_ZONE && Math.abs(dx) > Math.abs(y - y0);
+    const kx = side ? x0 + Math.max(-48, Math.min(48, dx)) : x0;
     ui.host.style.display = 'block';
     for (const e of [ui.base, ui.zone]) { e.style.left = x0 + 'px'; e.style.top = y0 + 'px'; }
-    ui.knob.style.left = x0 + 'px'; ui.knob.style.top = y + 'px';
-    ui.knob.textContent = y < y0 - DEAD_ZONE ? '\u25B2' : y > y0 + DEAD_ZONE ? '\u25BC' : '';
+    ui.knob.style.left = kx + 'px'; ui.knob.style.top = (side ? y0 : y) + 'px';
+    // the arrow shows which way the page is going
+    const goingDown = (y > y0 + DEAD_ZONE) !== !!S.reversed;
+    ui.knob.textContent = side ? (active.edgeT ? '' : dx < 0 ? '\u25C0' : '\u25B6') : Math.abs(y - y0) <= DEAD_ZONE ? '' : goingDown ? '\u25BC' : '\u25B2';
+    ui.knob.classList.toggle('edge', !!active.edgeT);
+    ui.line.style.display = side ? 'none' : 'block';
     ui.line.style.left = x0 + 'px';
     ui.line.style.top = Math.min(y0, y) + 'px';
     ui.line.style.height = Math.abs(y - y0) + 'px';
@@ -105,7 +118,9 @@
     if (!active) return;
     const dt = Math.min(0.05, (now - (active.last || now)) / 1000);
     active.last = now;
-    const v = speedFor(active.y - active.y0);
+    const dx = active.x - active.x0, dy = active.y - active.y0;
+    const sideways = Math.abs(dx) > DEAD_ZONE && Math.abs(dx) > Math.abs(dy);
+    const v = sideways ? 0 : speedFor(dy) * (S.reversed ? -1 : 1);
     if (v) {
       active.carry += v * dt;
       const step = Math.trunc(active.carry);
@@ -116,15 +131,109 @@
         else sc.scrollTop += step;
       }
     }
+    if (active.edgeT && ui) { ui.knob.style.setProperty('--p', Math.min(100, (now - (active.edgeAtPerf || (active.edgeAtPerf = now))) / EDGE_HOLD * 100)); }
+    else if (active.edgeAtPerf) active.edgeAtPerf = 0;
     active.raf = requestAnimationFrame(tick);
   }
+
+  /* ---------------- sideways: hold at the edge = open, nudge and back = gallery ---------------- */
+  function sideMoves() {
+    const a = active;
+    const dx = a.x - a.x0, dy = a.y - a.y0;
+    const out = Math.abs(dx) > Math.abs(dy) ? Math.abs(dx) : 0;
+    // going out sideways
+    if (out >= NUDGE && !a.side) a.side = { dir: Math.sign(dx), at: Date.now(), fired: false };
+    // at the edge: start (or keep) the hold-to-open countdown
+    if (out >= EDGE) {
+      if (!a.edgeT) {
+        a.edgeT = setTimeout(() => {
+          if (active !== a) return;
+          a.side && (a.side.fired = true);
+          openUnderStick(a);
+        }, EDGE_HOLD);
+        a.edgeAt = Date.now();
+      }
+    } else if (a.edgeT) { clearTimeout(a.edgeT); a.edgeT = 0; a.edgeAt = 0; }
+    // back in the middle: that was a nudge
+    if (a.side && Math.abs(dx) < DEAD_ZONE) {
+      const sd = a.side;
+      a.side = null;
+      if (!sd.fired && Date.now() - sd.at < NUDGE_TIME) flipGallery(a, sd.dir);
+    }
+  }
+
+  // the thing under the middle of the stick (ignoring the stick itself)
+  function underStick(a) {
+    if (ui) ui.host.style.display = 'none';
+    let el = document.elementFromPoint(a.x0, a.y0);
+    while (el && el.shadowRoot) {
+      const inner = el.shadowRoot.elementFromPoint(a.x0, a.y0);
+      if (!inner || inner === el) break;
+      el = inner;
+    }
+    if (ui && active) ui.host.style.display = 'block';
+    return el;
+  }
+  const up = n => n.parentElement || (n.getRootNode && n.getRootNode().host) || null;
+  function closestAcross(el, sel) {
+    for (let n = el; n; n = up(n)) if (n.matches && n.matches(sel)) return n;
+    return null;
+  }
+
+  // open the post under the stick, as if you'd tapped it
+  function openUnderStick(a) {
+    const el = underStick(a);
+    stop();
+    if (!el) return;
+    let target = el;
+    const post = closestAcross(el, 'shreddit-post, article, .thing, [data-testid="post-container"]');
+    if (post) {
+      target = post.querySelector('a[slot="full-post-link"]') ||
+        post.querySelector('a[href*="/comments/"]') ||
+        post.querySelector('a.title') || el;
+    } else {
+      target = closestAcross(el, 'a[href]') || el;
+    }
+    try { if (navigator.vibrate) navigator.vibrate([10, 40, 10]); } catch (e) { /* ignore */ }
+    swallowClickUntil = 0;
+    target.click();
+  }
+
+  // a nudge left / right over a gallery: next / previous picture
+  function flipGallery(a, dir) {
+    // like swiping: nudge left = next picture (with the reversed direction setting), right = previous
+    const next = S.reversed ? dir < 0 : dir > 0;
+    const el = underStick(a);
+    if (!el) return;
+    // Reddit's gallery: press its own next / previous button
+    const gal = closestAcross(el, 'gallery-carousel, shreddit-gallery-carousel, [class*="gallery"], [data-testid*="gallery"]');
+    if (gal) {
+      const roots = [gal, gal.shadowRoot].filter(Boolean);
+      const want = next ? /next/i : /prev/i;
+      for (const r of roots) {
+        const b = [...r.querySelectorAll('button, [role="button"]')].find(x => want.test((x.getAttribute('aria-label') || '') + ' ' + (x.getAttribute('slot') || '') + ' ' + (x.className || '')));
+        if (b) { b.click(); pulse(); return; }
+      }
+    }
+    // anything else that scrolls sideways (a carousel): move it by one picture
+    for (let n = el; n; n = up(n)) {
+      if (!(n instanceof Element)) continue;
+      const cs = getComputedStyle(n);
+      if (/(auto|scroll)/.test(cs.overflowX) && n.scrollWidth > n.clientWidth + 20) {
+        n.scrollBy({ left: (next ? 1 : -1) * n.clientWidth, behavior: 'smooth' });
+        pulse();
+        return;
+      }
+    }
+  }
+  function pulse() { try { if (navigator.vibrate) navigator.vibrate(8); } catch (e) { /* ignore */ } }
 
   /* ---------------- touch handling ---------------- */
   function start() {
     const p = press;
     press = null;
     if (!p) return;
-    active = { x0: p.x, y0: p.y, y: p.y, id: p.id, scroller: scrollerFor(p.target), carry: 0, last: 0 };
+    active = { x0: p.x, y0: p.y, x: p.x, y: p.y, id: p.id, scroller: scrollerFor(p.target), carry: 0, last: 0, side: null, edgeT: 0 };
     // no text selection or long-press menu while the stick is in use
     document.documentElement.style.setProperty('user-select', 'none', 'important');
     document.documentElement.style.setProperty('-webkit-user-select', 'none', 'important');
@@ -136,6 +245,7 @@
   function stop() {
     if (!active) return;
     cancelAnimationFrame(active.raf);
+    clearTimeout(active.edgeT);
     active = null;
     hideUi();
     document.documentElement.style.removeProperty('user-select');
@@ -163,7 +273,9 @@
       if (!t) return;
       e.preventDefault();                          // the page doesn't pan itself while you steer
       e.stopPropagation();
+      active.x = t.clientX;
       active.y = t.clientY;
+      sideMoves();
       drawUi();
       return;
     }
