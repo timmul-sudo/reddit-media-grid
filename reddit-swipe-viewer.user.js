@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Reddit Swipe Viewer
 // @namespace    reddit-swipe-viewer
-// @version      2.14.0
+// @version      2.15.0
 // @homepageURL  https://github.com/timmul-sudo/reddit-media-grid
 // @updateURL    https://timmul-sudo.github.io/reddit-media-grid/reddit-swipe-viewer.user.js
 // @downloadURL  https://timmul-sudo.github.io/reddit-media-grid/reddit-swipe-viewer.user.js
@@ -465,6 +465,7 @@
   .tcard.fly-up{transform:translateY(-105%) rotate(-3deg);opacity:.85}
   .tcard.fly-left{transform:translateX(-105%) rotate(-4deg);opacity:.85}
   .tcard.fly-right{transform:translateX(105%) rotate(4deg);opacity:.85}
+  .tcard.fly-down{transform:translateY(105%) rotate(3deg);opacity:.85}
   .tile,.tile *{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
   .tile.zooming{transition:left .34s cubic-bezier(.2,.8,.2,1),top .34s cubic-bezier(.2,.8,.2,1),width .34s cubic-bezier(.2,.8,.2,1),height .34s cubic-bezier(.2,.8,.2,1)}
   .tile.zooming .m{width:100%!important;height:100%!important}
@@ -664,7 +665,7 @@
         clearTimeout(st.tapTimer); st.lastTap = null;
         clearTimeout(multi.tapTimer);
         multi.lastTap = null;
-        zoomTile(t, multi.zoom !== t);
+        openSingle(t);
         try { if (navigator.vibrate) navigator.vibrate(12); } catch (er) { /* ignore */ }
       }, 450);
     }, true);
@@ -2492,7 +2493,7 @@
     multi.tiles = [];
     ui.grid.textContent = '';
     root.querySelectorAll('[data-a="grid"]').forEach(b => b.classList.add('on'));
-    toast(root.classList.contains('tv') ? 'Arrows pick a tile \u00b7 OK skips it' : 'Tap a tile to hear it \u00b7 double-tap pauses \u00b7 hold to zoom');
+    toast(root.classList.contains('tv') ? 'Arrows pick a tile \u00b7 OK skips it' : 'Tap a tile to hear it \u00b7 double-tap pauses \u00b7 hold opens it');
     newScene();
     poke();
   }
@@ -2601,6 +2602,34 @@
     fitTile(t);
   }
 
+  // Hold a tile: it grows to fill the screen and becomes the normal (one at a time) view of that post
+  function openSingle(t) {
+    if (!t || !t.item || !st.multi) return;
+    const v = t.media && t.media.tagName === 'VIDEO' ? t.media : null;
+    st.resumeAt = v && v.currentTime > 0.5 ? { item: t.item, time: v.currentTime } : null;
+    if (multi.sel !== t.i) selectTile(t.i);
+    if (multi.zoom !== t) zoomTile(t, true);
+    setTimeout(() => {
+      if (!st.multi) return;
+      exitMulti();
+      resumeSingle();
+    }, 320);
+  }
+  // pick the video up where the tile left off
+  function resumeSingle() {
+    const r = st.resumeAt;
+    if (!r) return;
+    let tries = 0;
+    const look = () => {
+      const sl = scroller.children[st.active];
+      const v = sl && sl.querySelector('video');
+      if (!v || st.items[st.active] !== r.item) { if (++tries < 30 && st.resumeAt === r) setTimeout(look, 100); return; }
+      st.resumeAt = null;
+      const seek = () => { try { if (v.duration && r.time < v.duration - 0.5) v.currentTime = r.time; } catch (e) { /* ignore */ } };
+      if (v.readyState >= 1) seek(); else v.addEventListener('loadedmetadata', seek, { once: true });
+    };
+    look();
+  }
   // Double-tap: a tile zooms to fill the screen (until its video ends, or another double-tap)
   function zoomTile(t, on) {
     if (!t || !t.box || !st.multi) return;
@@ -2847,14 +2876,16 @@
   // A swipe on a tile (from pointer or touch events; whichever arrives first counts)
   function tileSwipe(tileEl, dx, dy) {
     const across = Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5;
-    const up = dy < -50 && Math.abs(dy) > Math.abs(dx) * 1.5;
-    if (!across && !up) return false;
+    const vert = Math.abs(dy) > 50 && Math.abs(dy) > Math.abs(dx) * 1.5;
+    if (!across && !vert) return false;
     if (Date.now() - (st.lastSwipe || 0) < 450) return true; // already handled this swipe
     const t = multi.tiles[+tileEl.dataset.t];
     if (!t) return false;
     st.lastSwipe = Date.now();
     clearTimeout(st.lpTimer);
-    skipTile(t, up ? 'up' : dx < 0 ? 'left' : 'right');
+    const dir = vert ? (dy < 0 ? 'up' : 'down') : (dx < 0 ? 'left' : 'right');
+    // up / left: next \u00b7 down / right: back to what this tile showed before
+    if (dir === 'up' || dir === 'left') skipTile(t, dir); else backTile(t, dir);
     return true;
   }
 
@@ -2866,7 +2897,18 @@
     flyAway(t, dir || 'up');
     if (t.kind === 'video' && !t.done) { t.done = true; handOver(t); }
     t.gen++; // cancels this tile's timers and pending loads
+    if (t.fwd && t.fwd.length) { showEntry(t, t.fwd.pop(), 'fwd'); return; } // after going back: forward again
     nextForSkip(t); // only this tile changes; the new video joins the current round
+  }
+  // swipe down / right: the tile goes back to what it showed before (this round)
+  function backTile(t, dir) {
+    if (!t) return;
+    if (!t.hist || !t.hist.length) { toast('Nothing earlier in this tile'); return; }
+    if (multi.zoom === t) zoomTile(t, false);
+    flyAway(t, dir);
+    if (t.kind === 'video' && !t.done) { t.done = true; handOver(t); }
+    t.gen++;
+    showEntry(t, t.hist.pop(), 'back');
   }
   function flyAway(t, dir) {
     const m = t.media;
@@ -3022,7 +3064,14 @@
     t.tl.style.width = ((1 - T.left / T.dur) * 100) + '%';
   }
 
-  function showEntry(t, entry) {
+  function showEntry(t, entry, nav) {
+    // history for swiping back: what this tile showed before (and what you went back past)
+    t.hist = t.hist || []; t.fwd = t.fwd || [];
+    if (t.entry && t.entry !== entry) {
+      if (nav === 'back') t.fwd.push(t.entry);
+      else { t.hist.push(t.entry); if (t.hist.length > 20) t.hist.shift(); }
+    }
+    if (!nav) t.fwd = [];
     clearTile(t);
     const gen = t.gen, m = entry.m;
     Object.assign(t, { entry, item: entry.it, list: [m], mi: 0, kind: entry.kind, done: false, played: 0, openedAt: Date.now() });
