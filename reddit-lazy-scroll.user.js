@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Reddit Lazy Scroll
 // @namespace    https://github.com/timmul-sudo/reddit-media-grid
-// @version      1.3.0
+// @version      1.4.0
 // @description  Thumb-stick scrolling for Reddit on a phone: hold your thumb still for a moment, then slide up or down; the further you slide, the faster it scrolls. Hold at the side of the circle to open the post; nudge sideways and back to flip through a gallery.
 // @match        https://*.reddit.com/*
 // @grant        GM_getValue
@@ -43,7 +43,7 @@
   const speedFor = d => {
     const a = Math.abs(d) - DEAD_ZONE;
     if (a <= 0) return 0;
-    return Math.sign(d) * Math.min(MAX_SPEED, 2.4 * Math.pow(a, 1.45) * SPEEDS[S.speed]);
+    return Math.sign(d) * Math.min(MAX_SPEED, 0.9 * Math.pow(a, 1.68) * SPEEDS[S.speed]);
   };
 
   /* ---------------- state ---------------- */
@@ -51,6 +51,17 @@
   let active = null;    // { x0, y0, y, scroller, raf, last }
   let swallowClickUntil = 0;
   let stopTouch = null; // the touch that stopped cruising
+  // after the stick opens a post: the next touch starts it again at once, no hold needed
+  const ARM_MS = 6000;
+  let armedUntil = 0;
+  try {
+    const c = +GM_getValue('rls_carry', 0);
+    if (c && Date.now() - c < 8000) { armedUntil = Date.now() + ARM_MS; GM_setValue('rls_carry', 0); }
+  } catch (e) { /* ignore */ }
+  function arm() {
+    armedUntil = Date.now() + ARM_MS;
+    try { GM_setValue('rls_carry', Date.now()); } catch (e) { /* ignore */ }
+  }
 
   // things the long press must not take over
   const excluded = el => !!(el && el.closest && el.closest(
@@ -199,6 +210,7 @@
     const el = underStick(a);
     clearTimeout(a.edgeT); a.edgeT = 0;
     a.opened = true;          // no second open until your thumb is back in the middle
+    a.openedAt = Date.now();
     a.side = null;
     if (!el) return;
     let target = el;
@@ -212,6 +224,7 @@
     }
     try { if (navigator.vibrate) navigator.vibrate([10, 40, 10]); } catch (e) { /* ignore */ }
     swallowClickUntil = 0;
+    arm();
     target.click();
     // the post's page may scroll in a different box: look again as it appears
     rescan(a);
@@ -277,6 +290,7 @@
   }
   function stop() {
     if (!active) return;
+    const wasOpened = !!active.opened;
     cancelAnimationFrame(active.raf);
     clearTimeout(active.edgeT);
     const tg = active.target;
@@ -287,12 +301,24 @@
     document.documentElement.style.removeProperty('-webkit-user-select');
     try { window.getSelection().removeAllRanges(); } catch (e) { /* ignore */ }
     swallowClickUntil = Date.now() + 500; // letting go mustn't open the post under your thumb
+    if (!wasOpened) { armedUntil = 0; try { GM_setValue('rls_carry', 0); } catch (e) { /* ignore */ } }
   }
 
   const touchOf = (e, id) => { for (const t of e.changedTouches) if (t.identifier === id) return t; return null; };
 
   window.addEventListener('touchstart', e => {
     if (!S.on) return;
+    // the thumb that opened a post lost its touch (new page): this touch carries on straight away
+    if (active && active.opened && !active.cruise) stop();
+    if (!active && armedUntil > Date.now() && e.touches.length === 1 && !excluded(e.target)) {
+      armedUntil = 0;
+      try { GM_setValue('rls_carry', 0); } catch (er) { /* ignore */ }
+      const t = e.touches[0];
+      clearTimeout(press && press.timer);
+      press = { x: t.clientX, y: t.clientY, id: t.identifier, target: e.target };
+      start();
+      return;
+    }
     if (active && active.cruise) {
       stop();
       stopTouch = e.changedTouches[0] && e.changedTouches[0].identifier; // a tap to stop doesn't open what's under it
@@ -316,6 +342,11 @@
       e.stopPropagation();
       active.x = t.clientX;
       active.y = t.clientY;
+      // still hearing this thumb well after a post opened: the page didn't reload, no need for the quick restart
+      if (active.openedAt && Date.now() - active.openedAt > 1200 && armedUntil) {
+        armedUntil = 0; active.openedAt = 0;
+        try { GM_setValue('rls_carry', 0); } catch (er) { /* ignore */ }
+      }
       sideMoves();
       drawUi();
       return;
