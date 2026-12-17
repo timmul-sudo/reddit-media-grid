@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Reddit Lazy Scroll
 // @namespace    https://github.com/timmul-sudo/reddit-media-grid
-// @version      1.5.0
+// @version      1.5.1
 // @description  Thumb-stick scrolling for Reddit on a phone: hold your thumb still for a moment, then slide up or down; the further you slide, the faster it scrolls. Hold at the right of the circle to open the post, at the left to go back; nudge sideways and back to flip through a gallery.
 // @match        https://*.reddit.com/*
 // @grant        GM_getValue
@@ -35,7 +35,8 @@
   const MOVE_SLOP = 10;    // px your thumb may wander while holding before it counts as a normal swipe
   const DEAD_ZONE = 14;    // px around the press point where nothing scrolls
   const MAX_SPEED = 7000;  // px per second
-  const EDGE = 36;         // px sideways that counts as "at the edge of the circle"
+  const EDGE = 36;         // px left that counts as "at the edge of the circle" (go back)
+  const EDGE_OPEN = 28;    // px right that counts as "at the edge" (open the post), a slightly shorter drag
   const EDGE_HOLD = 550;   // ms to hold at the edge before the post opens
   const NUDGE = 22;        // px sideways (and back) that flips a gallery
   const NUDGE_TIME = 600;  // ms the nudge may take
@@ -169,7 +170,7 @@
     if (out >= NUDGE && !a.side && !a.opened) a.side = { dir: Math.sign(dx), at: Date.now(), fired: false };
     // at the edge: start (or keep) the hold-to-open countdown
     if (a.opened && Math.abs(dx) < DEAD_ZONE) a.opened = false;
-    if (out >= EDGE && !a.opened) {
+    if (out >= (dx > 0 ? EDGE_OPEN : EDGE) && !a.opened) {
       if (!a.edgeT) {
         a.edgeT = setTimeout(() => {
           if (active !== a) return;
