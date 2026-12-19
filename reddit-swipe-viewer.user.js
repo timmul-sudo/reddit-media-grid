@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Reddit Swipe Viewer
 // @namespace    reddit-swipe-viewer
-// @version      3.0.0
+// @version      3.1.0
 // @homepageURL  https://github.com/timmul-sudo/reddit-media-grid
 // @updateURL    https://timmul-sudo.github.io/reddit-media-grid/reddit-swipe-viewer.user.js
 // @downloadURL  https://timmul-sudo.github.io/reddit-media-grid/reddit-swipe-viewer.user.js
@@ -341,7 +341,7 @@
   .cell{position:relative;flex:0 0 100%;width:100%;height:100%;scroll-snap-align:start;overflow:hidden}
   .cell.solo{position:absolute;inset:0}
   .m{position:absolute;left:50%;top:50%;width:var(--cw,100vw);height:var(--ch,100vh);max-width:none;max-height:none;margin:0;
-     transform:translate(-50%,-50%) rotate(var(--r,0deg));object-fit:var(--fit);transition:transform .25s ease;display:block;background:transparent}
+     transform:translate(calc(-50% + var(--sx,0px)),-50%) rotate(var(--r,0deg));object-fit:var(--fit);transition:transform .25s ease;display:block;background:transparent}
   .m.side{width:var(--ch,100vh);height:var(--cw,100vw)}
   iframe.emb{position:absolute;left:0;top:64px;width:100%;height:calc(100% - 240px);border:0;background:#111}
   .ph{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;color:#aaa;text-align:center;padding:24px}
@@ -456,6 +456,9 @@
   .root.multi .scroller,.root.multi .info,.root.multi .tline{display:none}
   .tile{position:absolute;overflow:hidden;background:#000}
   .ghost{position:absolute;inset:0;z-index:3;pointer-events:none;transition:opacity .45s ease}
+  .gc{position:absolute;left:6px;top:8px;z-index:2;pointer-events:none;font:600 11px system-ui,sans-serif;color:#fff;background:#0008;padding:2px 7px;border-radius:999px;display:none}
+  .gc.show{display:block}
+  .ghost .gc{display:none}
   .ghost.out{opacity:0}
   .ghost .cap,.ghost .tl,.ghost .snd{display:none}
   .tile .tl.bottom{top:auto;bottom:0}
@@ -2526,7 +2529,8 @@
     t.cap = el('div', 'cap ui');
     t.snd = el('div', 'snd');
     setHTML(t.snd, svg('sound'));
-    t.el.append(t.tl, t.cap, t.snd);
+    t.gc = el('div', 'gc');
+    t.el.append(t.tl, t.cap, t.snd, t.gc);
     ui.grid.appendChild(t.el);
     return t;
   }
@@ -2607,9 +2611,19 @@
     st.resumeAt = v && v.currentTime > 0.5 ? { item: t.item, time: v.currentTime } : null;
     if (multi.sel !== t.i) selectTile(t.i);
     if (multi.zoom !== t) zoomTile(t, true);
+    const gi = t.list && t.list.length > 1 ? t.item.media.indexOf(t.list[t.mi]) : 0;
     setTimeout(() => {
       if (!st.multi) return;
       exitMulti();
+      if (gi > 0) {
+        // the normal view settles on the post a frame later: show the same picture of it
+        const sl = scroller.children[st.items.indexOf(t.item)];
+        if (sl) {
+          sl._gi = gi;
+          const go = (n) => { const g = sl.querySelector('.gal'); if (g && g.clientWidth) g.scrollLeft = gi * g.clientWidth; else if (n < 20) setTimeout(() => go(n + 1), 50); };
+          requestAnimationFrame(() => go(0));
+        }
+      }
       resumeSingle();
     }, 320);
   }
@@ -2657,7 +2671,8 @@
   function fitTile(t) {
     const e = t.media;
     if (!e || !t.rect || e.tagName === 'IFRAME') return;
-    const mediaA = (t.entry && t.entry.a) || 1, rectA = t.rect.w / t.rect.h;
+    const own = e.naturalWidth ? e.naturalWidth / e.naturalHeight : e.videoWidth ? e.videoWidth / e.videoHeight : 0;
+    const mediaA = own || (t.entry && t.entry.a) || 1, rectA = t.rect.w / t.rect.h;
     // pictures may be cropped more than videos to fill their space
     const limit = t.kind === 'image' ? 1.7 : 1.35;
     e.style.objectFit = S.fit === 'cover' || Math.abs(Math.log(rectA / mediaA)) < Math.log(limit) ? 'cover' : 'contain';
@@ -2669,7 +2684,11 @@
   function refillQueue(limit) {
     while (multi.queue.length < limit && multi.next < st.items.length) {
       const it = st.items[multi.next++];
-      it.media.forEach(m => { if (m.type === 'image' || m.type === 'video') multi.queue.push({ it, m, kind: m.type, a: knownAspect(m, it) }); });
+      const list = it.media.filter(m => m.type === 'image' || m.type === 'video');
+      if (list.length > 1) {
+        // several pictures / gifs in one post: they share one tile and slide through in turn
+        multi.queue.push({ it, m: list[0], list, kind: list.some(m => m.type === 'video') ? 'video' : 'image', a: knownAspect(list[0], it) });
+      } else if (list.length) multi.queue.push({ it, m: list[0], kind: list[0].type, a: knownAspect(list[0], it) });
     }
   }
   async function takeEntries(n, pred, sc, limit) {
@@ -2891,6 +2910,8 @@
   // next video that fits the space comes in (a picture only if no video is coming up).
   function skipTile(t, dir) {
     if (!t) return;
+    // swipe left on a post with several items: next item of the same post
+    if (dir === 'left' && t.list && t.mi < t.list.length - 1 && slideItem(t, t.mi + 1)) return;
     if (multi.zoom === t) zoomTile(t, false);
     flyAway(t, dir || 'up');
     if (t.kind === 'video' && !t.done) { t.done = true; handOver(t); }
@@ -2901,6 +2922,8 @@
   // swipe down / right: the tile goes back to what it showed before (this round)
   function backTile(t, dir) {
     if (!t) return;
+    // swipe right on a post with several items: previous item of the same post
+    if (dir === 'right' && t.list && t.mi > 0 && slideItem(t, t.mi - 1)) return;
     if (!t.hist || !t.hist.length) { toast('Nothing earlier in this tile'); return; }
     if (multi.zoom === t) zoomTile(t, false);
     flyAway(t, dir);
@@ -2996,6 +3019,7 @@
       e.remove();
     }
     t.media = null;
+    if (t.gc) t.gc.classList.remove('show');
     if (t.ph) { t.ph.remove(); t.ph = null; }
     const fr = t.el.querySelector('iframe.tframe');
     if (fr) fr.remove();
@@ -3071,12 +3095,71 @@
     }
     if (!nav) t.fwd = [];
     clearTile(t);
-    const gen = t.gen, m = entry.m;
-    Object.assign(t, { entry, item: entry.it, list: [m], mi: 0, kind: entry.kind, done: false, played: 0, openedAt: Date.now() });
+    const gen = t.gen;
+    Object.assign(t, { entry, item: entry.it, list: entry.list || [entry.m], mi: 0, kind: entry.kind, done: false, played: 0, openedAt: Date.now() });
     t.cap.textContent = `r/${entry.it.sub} \u00b7 ${entry.it.title}`;
+    const e = mountItem(t, gen);
+    t.el.insertBefore(e, t.tl);
+    t.media = e;
+    galleryCount(t);
+    fitTile(t);
+  }
+  function galleryCount(t) {
+    const n = t.list ? t.list.length : 1;
+    t.gc.classList.toggle('show', n > 1);
+    if (n > 1) t.gc.textContent = `${t.mi + 1}/${n}`;
+  }
+  // one item of the tile's post finished: slide to the next one, or the post is done
+  function itemDone(t, gen) {
+    if (gen !== t.gen) return;
+    if (t.list && t.mi < t.list.length - 1) { slideItem(t, t.mi + 1); return; }
+    if (t.kind === 'video') videoDone(t, gen); else imageDone(t, gen);
+  }
+  // sideways slide to another item of the same post (dir: +1 = next, -1 = previous)
+  function slideItem(t, idx) {
+    if (!t.list || idx < 0 || idx >= t.list.length || !t.media) return false;
+    const dir = idx > t.mi ? 1 : -1;
+    const old = t.media;
+    // stop the old item's timers and listeners
+    t.gen++;
+    if (t.timer) { clearTimeout(t.timer.id); t.timer = null; }
+    clearTimeout(t.watch);
+    t.userPaused = false;
+    t.tl.style.transition = 'none';
+    t.tl.style.width = '0';
+    if (old.tagName === 'VIDEO') { old._wantPlay = false; old.pause(); releaseAudio(old); }
+    t.mi = idx;
+    t.played = 0;
+    const gen = t.gen;
+    const W = t.el.clientWidth || 300;
+    const e = mountItem(t, gen);
+    e.style.transition = 'none';
+    e.style.setProperty('--sx', dir * W + 'px');
+    t.el.insertBefore(e, t.tl);
+    t.media = e;
+    galleryCount(t);
+    fitTile(t);
+    void e.offsetWidth;
+    const tr = 'transform .42s cubic-bezier(.25,.8,.25,1)';
+    e.style.transition = tr;
+    old.style.transition = tr;
+    e.style.setProperty('--sx', '0px');
+    old.style.setProperty('--sx', -dir * W + 'px');
+    setTimeout(() => {
+      if (old.tagName === 'VIDEO') { old.removeAttribute('src'); try { old.load(); } catch (er) { /* ignore */ } }
+      if (old.src && old.src.startsWith('blob:')) URL.revokeObjectURL(old.src);
+      old.remove();
+      e.style.transition = '';
+    }, 460);
+    return true;
+  }
+  // make the element for the tile's current item (t.list[t.mi])
+  function mountItem(t, gen) {
+    const m = t.list[t.mi], entry = t.entry;
+    const last = t.mi >= t.list.length - 1;
+    const finish = () => itemDone(t, gen);
     let e;
-    if (entry.kind === 'image') {
-      const finish = () => imageDone(t, gen);
+    if (m.type === 'image') {
       e = document.createElement('img');
       e.referrerPolicy = 'no-referrer';
       e.decoding = 'async';
@@ -3096,7 +3179,6 @@
       });
       e.src = m.src;
     } else {
-      const finish = () => videoDone(t, gen);
       e = document.createElement('video');
       e.playsInline = true; e.setAttribute('playsinline', '');
       e.preload = 'auto'; e.loop = false; e._wantPlay = true;
@@ -3115,7 +3197,8 @@
         if (gen !== t.gen) return;
         const d = isFinite(e.duration) && e.duration > 0 ? e.duration : 0;
         t.played += d;
-        if (!d || t.played + 0.05 >= S.slideSecs) finish();
+        // a short gif in the middle of a post just plays once; a short one on its own loops up to the picture time
+        if (!last || !d || t.played + 0.05 >= S.slideSecs) finish();
         else { e.currentTime = 0; e.play().catch(() => {}); }
       });
       if (m.vreddit) useReddit(e, m);
@@ -3137,9 +3220,7 @@
       });
     }
     e.classList.add('m');
-    t.el.insertBefore(e, t.tl);
-    t.media = e;
-    fitTile(t);
+    return e;
   }
 
   /* ------------------------------------------------------------------ *
